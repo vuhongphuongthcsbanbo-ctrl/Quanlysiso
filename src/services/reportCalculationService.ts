@@ -195,3 +195,49 @@ export function isSchoolDay(dateStr: string, settings?: SchoolSettings): boolean
   const check = schoolCalendarService.isAttendanceRequiredForDate(dateStr, settings);
   return check.required;
 }
+
+/**
+ * Check if a specific session (MORNING / AFTERNOON) on a given date is a scheduled school session
+ */
+export function isSchoolSession(
+  dateStr: string,
+  session: SessionType,
+  settings?: SchoolSettings
+): boolean {
+  return schoolCalendarService.isSessionAttendanceRequired(dateStr, session, settings).required;
+}
+
+/**
+ * List all dates in [startDate, endDate] where the given session has scheduled classes
+ */
+export function getScheduledSessionDatesInRange(
+  startDate: string,
+  endDate: string,
+  session: SessionType,
+  settings?: SchoolSettings
+): string[] {
+  const result: string[] = [];
+  const norm = normalizeSession(session);
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const dt = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (isSchoolSession(dt, norm, settings)) {
+      result.push(dt);
+    }
+  }
+  return result;
+}
+
+/**
+ * Count scheduled sessions in [startDate, endDate] for MORNING or AFTERNOON
+ */
+export function countScheduledSessionsInRange(
+  startDate: string,
+  endDate: string,
+  session: SessionType,
+  settings?: SchoolSettings
+): number {
+  return getScheduledSessionDatesInRange(startDate, endDate, session, settings).length;
+}
+

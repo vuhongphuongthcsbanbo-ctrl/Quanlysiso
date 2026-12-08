@@ -284,6 +284,115 @@ export const SettingsPage: React.FC = () => {
               </div>
             </label>
           </div>
+
+          {/* Lịch học theo buổi trong tuần */}
+          <div className="mt-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-slate-900 text-xs">
+                  Lịch học theo buổi trong tuần (Các buổi không học không cần báo sĩ số)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Mặc định: Buổi Sáng học Thứ 2 – Thứ 6; Buổi Chiều chỉ học Thứ 2 &amp; Thứ 3. Chiều T4, T5, T6 và Thứ 7, CN không học.
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      morningSchoolDaysWeekly: [1, 2, 3, 4, 5],
+                      afternoonSchoolDaysWeekly: [1, 2],
+                      schoolDaysWeekly: [1, 2, 3, 4, 5],
+                      enableSaturday: false,
+                    })
+                  }
+                  className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold rounded-lg text-[11px] cursor-pointer"
+                >
+                  Đặt lại lịch chuẩn
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="bg-white p-3 rounded-xl border border-emerald-200 space-y-2">
+                <div className="font-bold text-emerald-900 text-[11px] uppercase">Buổi Sáng (Mặc định T2 – T6)</div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { num: 1, label: 'Thứ 2' },
+                    { num: 2, label: 'Thứ 3' },
+                    { num: 3, label: 'Thứ 4' },
+                    { num: 4, label: 'Thứ 5' },
+                    { num: 5, label: 'Thứ 6' },
+                  ].map((d) => {
+                    const list = settings.morningSchoolDaysWeekly || [1, 2, 3, 4, 5];
+                    const checked = list.includes(d.num);
+                    return (
+                      <label
+                        key={d.num}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                          checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-slate-50 border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!isAdmin}
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? Array.from(new Set([...list, d.num])).sort((a, b) => a - b)
+                              : list.filter((x) => x !== d.num);
+                            setSettings({ ...settings, morningSchoolDaysWeekly: next, schoolDaysWeekly: next });
+                          }}
+                          className="w-3.5 h-3.5 text-emerald-600 rounded"
+                        />
+                        <span>{d.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-white p-3 rounded-xl border border-indigo-200 space-y-2">
+                <div className="font-bold text-indigo-900 text-[11px] uppercase">Buổi Chiều (Mặc định chỉ T2 &amp; T3)</div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { num: 1, label: 'Thứ 2' },
+                    { num: 2, label: 'Thứ 3' },
+                    { num: 3, label: 'Thứ 4' },
+                    { num: 4, label: 'Thứ 5' },
+                    { num: 5, label: 'Thứ 6' },
+                  ].map((d) => {
+                    const list = settings.afternoonSchoolDaysWeekly || [1, 2];
+                    const checked = list.includes(d.num);
+                    return (
+                      <label
+                        key={d.num}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                          checked ? 'bg-indigo-50 border-indigo-300 text-indigo-900' : 'bg-slate-50 border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!isAdmin}
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? Array.from(new Set([...list, d.num])).sort((a, b) => a - b)
+                              : list.filter((x) => x !== d.num);
+                            setSettings({ ...settings, afternoonSchoolDaysWeekly: next });
+                          }}
+                          className="w-3.5 h-3.5 text-indigo-600 rounded"
+                        />
+                        <span>{d.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* CẤU HÌNH THỜI GIAN BÁO SĨ SỐ (Mục III) */}

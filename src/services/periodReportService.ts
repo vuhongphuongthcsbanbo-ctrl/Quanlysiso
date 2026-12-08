@@ -2,14 +2,18 @@ import {
   SavedPeriodReport,
   SavedReportPeriodType,
   SessionType,
+  PeriodSessionType,
   normalizeSession,
+  normalizePeriodSession,
   getSessionDisplayName,
+  getPeriodSessionDisplayName,
 } from '../types';
 import { storageService } from './storageService';
 import { dailyReportService } from './dailyReportService';
 import { weeklyReportService } from './weeklyReportService';
 import { monthlyReportService } from './monthlyReportService';
 import { semesterReportService } from './semesterReportService';
+import { sessionAttendanceRateService } from './sessionAttendanceRateService';
 import { calculatePercentage } from './reportCalculationService';
 
 class PeriodReportService {
@@ -25,9 +29,9 @@ class PeriodReportService {
     return `WEEK_${startDate}_${endDate}_${normalizeSession(session)}`;
   }
 
-  public getMonthlyPeriodKey(year: number, month: number, session: SessionType = 'MORNING'): string {
+  public getMonthlyPeriodKey(year: number, month: number, session: PeriodSessionType = 'MORNING'): string {
     const mStr = String(month).padStart(2, '0');
-    return `MONTH_${year}-${mStr}_${normalizeSession(session)}`;
+    return `MONTH_${year}-${mStr}_${normalizePeriodSession(session)}`;
   }
 
   public getSemesterPeriodKey(
@@ -119,27 +123,17 @@ class PeriodReportService {
   private buildMonthlyPayload(
     year: number,
     month: number,
-    session: SessionType,
+    session: PeriodSessionType,
     savedBy: string,
     savedByTitle: string,
     existing: SavedPeriodReport | null,
     isAutoSaved: boolean,
     options?: { notes?: string; lock?: boolean; threshold?: number }
   ): SavedPeriodReport {
-    const normSession = normalizeSession(session);
+    const normSession = normalizePeriodSession(session);
     const settings = storageService.getSettings();
     const schoolYearId = settings.schoolYear || '2026-2027';
     const periodKey = this.getMonthlyPeriodKey(year, month, normSession);
-
-    // Luôn tổng hợp đầy đủ cả trường (không lọc khối/lớp) khi lưu snapshot tháng
-    const summary = monthlyReportService.getMonthlyAttendance(
-      year,
-      month,
-      options?.threshold ?? 3,
-      undefined,
-      undefined,
-      normSession
-    );
 
     const daysInMonth = new Date(year, month, 0).getDate();
     const mStr = String(month).padStart(2, '0');
@@ -165,11 +159,83 @@ class PeriodReportService {
       });
     }
 
+    if (normSession === 'COMBINED') {
+      const combined = monthlyReportService.getMonthlyCombinedAttendance(
+        year,
+        month,
+        options?.threshold ?? 3
+      );
+
+      return {
+        id: existing?.id || `rep_${periodKey}`,
+        periodType: 'MONTHLY',
+        periodKey,
+        title: `Báo cáo Tổng kết Chuyên cần Cả tháng ${month}/${year}`,
+        schoolYearId,
+        session: 'COMBINED',
+        startDate,
+        endDate,
+        month,
+        year,
+        reportVersion: nextVersion,
+        status: options?.lock
+          ? 'LOCKED'
+          : existing?.status === 'LOCKED' && options?.lock !== false
+          ? 'LOCKED'
+          : 'SAVED',
+        savedAt: nowTs,
+        savedBy,
+        savedByTitle,
+        notes: options?.notes !== undefined ? options.notes : existing?.notes,
+        schoolDaysCount: combined.totalScheduledSessionsCount,
+        morningScheduledDaysCount: combined.morningScheduledDaysCount,
+        afternoonScheduledDaysCount: combined.afternoonScheduledDaysCount,
+        totalClasses: combined.classStats.length,
+        totalStudentsRoster: allStudents.length,
+        totalExpectedSessions: combined.totalExpectedSessions,
+        totalPresentSessions: combined.totalPresentSessions,
+        totalAbsentSessions: combined.totalAbsentSessions,
+        totalExcusedSessions: combined.totalExcusedSessions,
+        totalUnexcusedSessions: combined.totalUnexcusedSessions,
+        totalLateCount: combined.totalLateCount,
+        totalEarlyLeaveCount: combined.totalEarlyLeaveCount,
+        boardingExpected: combined.boardingExpected,
+        boardingPresent: combined.boardingPresent,
+        boardingAbsent: combined.boardingAbsent,
+        boardingRate: combined.boardingRate,
+        attendanceRate: combined.combinedAttendanceRate,
+        morningAttendanceRate: combined.morningAttendanceRate,
+        afternoonAttendanceRate: combined.afternoonAttendanceRate,
+        absentRate: combined.absentRate,
+        excusedRate: combined.excusedRate,
+        unexcusedRate: combined.unexcusedRate,
+        lateRate: combined.lateRate,
+        isAutoSaved,
+        studentsWithAbsenceCount: combined.studentsWithAbsenceCount,
+        gradeStats: combined.gradeStats,
+        classStats: combined.classStats,
+        frequentAbsentStudents: combined.frequentAbsentStudents,
+        versionHistory,
+        createdAt: existing?.createdAt || nowTs,
+        updatedAt: nowTs,
+      };
+    }
+
+    // Luôn tổng hợp đầy đủ cả trường (không lọc khối/lớp) khi lưu snapshot tháng theo buổi riêng
+    const summary = monthlyReportService.getMonthlyAttendance(
+      year,
+      month,
+      options?.threshold ?? 3,
+      undefined,
+      undefined,
+      normSession
+    );
+
     return {
       id: existing?.id || `rep_${periodKey}`,
       periodType: 'MONTHLY',
       periodKey,
-      title: `Báo cáo Tháng ${month}/${year}`,
+      title: `Báo cáo Tháng ${month}/${year} (${getSessionDisplayName(normSession)})`,
       schoolYearId,
       session: normSession,
       startDate,
@@ -387,17 +453,17 @@ class PeriodReportService {
   }
 
   /**
-   * Lưu thủ công báo cáo sĩ số theo THÁNG
+   * Lưu thủ công báo cáo sĩ số theo THÁNG (hỗ trợ cả buổi riêng & tổng kết cả tháng COMBINED)
    */
   public saveMonthlyReport(
     year: number,
     month: number,
-    session: SessionType = 'MORNING',
+    session: PeriodSessionType = 'MORNING',
     savedBy: string,
     savedByTitle: string = 'Tổng Phụ trách Đội',
     options?: { notes?: string; lock?: boolean; threshold?: number }
   ): SavedPeriodReport {
-    const normSession = normalizeSession(session);
+    const normSession = normalizePeriodSession(session);
     const periodKey = this.getMonthlyPeriodKey(year, month, normSession);
     const existing = storageService.getPeriodReportByKey(periodKey);
     const report = this.buildMonthlyPayload(
@@ -413,11 +479,11 @@ class PeriodReportService {
     storageService.savePeriodReport(report);
     storageService.addAuditLog(
       savedBy,
-      `Lưu báo cáo sĩ số THÁNG ${month}/${year} (${getSessionDisplayName(normSession)}) - Phiên bản v${report.reportVersion} (Có mặt: ${report.attendanceRate.toFixed(1)}%, Vắng: ${(report.absentRate ?? calculatePercentage(report.totalAbsentSessions, report.totalExpectedSessions)).toFixed(1)}%)`,
+      `Lưu báo cáo sĩ số THÁNG ${month}/${year} (${getPeriodSessionDisplayName(normSession)}) - Phiên bản v${report.reportVersion} (Có mặt: ${report.attendanceRate.toFixed(1)}%, Vắng: ${(report.absentRate ?? calculatePercentage(report.totalAbsentSessions, report.totalExpectedSessions)).toFixed(1)}%)`,
       'report',
       `LƯU BÁO CÁO THÁNG v${report.reportVersion}`,
       'admin_tpt',
-      normSession
+      normSession === 'COMBINED' ? 'MORNING' : normSession
     );
     return report;
   }
@@ -428,11 +494,11 @@ class PeriodReportService {
   public autoSaveMonthlyReport(
     year: number,
     month: number,
-    session: SessionType = 'MORNING',
+    session: PeriodSessionType = 'MORNING',
     savedBy: string = 'Hệ thống tự động',
     options?: { silent?: boolean; threshold?: number }
   ): SavedPeriodReport | null {
-    const normSession = normalizeSession(session);
+    const normSession = normalizePeriodSession(session);
     const periodKey = this.getMonthlyPeriodKey(year, month, normSession);
     const existing = storageService.getPeriodReportByKey(periodKey);
     if (existing?.status === 'LOCKED') return null;
@@ -537,19 +603,21 @@ class PeriodReportService {
       const normSession = normalizeSession(session);
       const settings = storageService.getSettings();
 
-      // 1. Tự động lưu theo NGÀY
+      // 1. Tự động lưu theo NGÀY & lưu Sổ tỉ lệ chuyên cần từng buổi
       dailyReportService.autoSaveDailySnapshot(date, normSession, actorName, options);
+      sessionAttendanceRateService.syncSessionRateFromReports(date, normSession, actorName, options);
 
       // 2. Tự động lưu theo TUẦN chứa ngày này
       const weekRange = weeklyReportService.getWeekRange(date, !!settings.enableSaturday);
       this.autoSaveWeeklyReport(weekRange.startDate, weekRange.endDate, normSession, actorName, options);
 
-      // 3. Tự động lưu theo THÁNG của ngày này
+      // 3. Tự động lưu theo THÁNG (cả buổi riêng lẫn tổng kết cả tháng COMBINED)
       const [yStr, mStr] = date.split('-');
       const year = Number(yStr);
       const month = Number(mStr);
       if (year && month) {
         this.autoSaveMonthlyReport(year, month, normSession, actorName, options);
+        this.autoSaveMonthlyReport(year, month, 'COMBINED', actorName, options);
       }
 
       // 4. Tự động lưu theo HỌC KỲ tương ứng
@@ -564,7 +632,7 @@ class PeriodReportService {
   }
 
   /**
-   * Quét toàn bộ dữ liệu điểm danh hiện có và tự động lưu/cập nhật tất cả báo cáo Ngày, Tuần, Tháng, Học kỳ, Năm học
+   * Quét toàn bộ dữ liệu điểm danh hiện có và tự động lưu/cập nhật tất cả báo cáo Ngày, Sổ Tỉ lệ Từng Buổi, Tuần, Tháng (Riêng + Tổng kết), Học kỳ, Năm học
    */
   public reconcileAllAutoSavedReports(actorName: string = 'Hệ thống tự động'): boolean {
     if (this.isAutoSaving) return false;
@@ -578,7 +646,7 @@ class PeriodReportService {
       const settings = storageService.getSettings();
       const dateSessionMap = new Map<string, { date: string; session: 'MORNING' | 'AFTERNOON' }>();
       const weekSessionMap = new Map<string, { startDate: string; endDate: string; session: 'MORNING' | 'AFTERNOON' }>();
-      const monthSessionMap = new Map<string, { year: number; month: number; session: 'MORNING' | 'AFTERNOON' }>();
+      const monthSessionMap = new Map<string, { year: number; month: number; session: PeriodSessionType }>();
       const semesterSessionMap = new Map<string, { period: 'SEMESTER_1' | 'SEMESTER_2' | 'FULL_YEAR'; session: 'MORNING' | 'AFTERNOON' }>();
 
       for (const r of allReports) {
@@ -598,6 +666,7 @@ class PeriodReportService {
         const m = Number(mStr);
         if (y && m) {
           monthSessionMap.set(`${y}-${m}_${ns}`, { year: y, month: m, session: ns });
+          monthSessionMap.set(`${y}-${m}_COMBINED`, { year: y, month: m, session: 'COMBINED' });
         }
 
         const sem = semesterReportService.getSemesterForDate(r.date, settings.schoolYear);
@@ -609,6 +678,7 @@ class PeriodReportService {
         if (dailyReportService.autoSaveDailySnapshot(date, session, actorName, { silent: true })) {
           changed = true;
         }
+        sessionAttendanceRateService.syncSessionRateFromReports(date, session, actorName, { silent: true });
       });
 
       weekSessionMap.forEach(({ startDate, endDate, session }) => {
@@ -657,11 +727,11 @@ class PeriodReportService {
     storageService.savePeriodReport(updated);
     storageService.addAuditLog(
       actorName,
-      `${lock ? 'Chốt khóa' : 'Mở khóa'} ${updated.title} (${getSessionDisplayName(updated.session)})`,
+      `${lock ? 'Chốt khóa' : 'Mở khóa'} ${updated.title} (${getPeriodSessionDisplayName(updated.session)})`,
       'report',
       lock ? 'CHỐT KHÓA BÁO CÁO ĐỊNH KỲ' : 'MỞ KHÓA BÁO CÁO ĐỊNH KỲ',
       'admin_tpt',
-      updated.session
+      updated.session === 'COMBINED' ? 'MORNING' : updated.session
     );
     return updated;
   }

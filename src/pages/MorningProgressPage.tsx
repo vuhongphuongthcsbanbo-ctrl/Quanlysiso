@@ -7,15 +7,10 @@ import { getVietnamTimeString, formatVietnameseDate } from '../utils/formatters'
 import {
   Clock,
   CheckCircle2,
-  AlertTriangle,
-  AlertCircle,
+  CalendarOff,
   Play,
-  RotateCw,
   TrendingUp,
   FileSpreadsheet,
-  Calendar,
-  Filter,
-  Check,
   Zap,
 } from 'lucide-react';
 
@@ -137,6 +132,20 @@ export const MorningProgressPage: React.FC<MorningProgressPageProps> = ({ curren
           </button>
         </div>
       </div>
+
+      {!timelineState.isSessionRequired && (
+        <div className="bg-slate-100 border border-slate-300 rounded-2xl p-4 flex items-start gap-3 text-slate-800">
+          <CalendarOff className="w-5 h-5 text-slate-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-1">
+            <div className="font-black text-sm text-slate-900">
+              {session === 'AFTERNOON' ? 'Buổi chiều' : 'Buổi sáng'} ngày {formatVietnameseDate(currentDate)} không có lịch học — Không cần báo sĩ số
+            </div>
+            <p className="text-slate-600">
+              {timelineState.sessionScheduleReason}. Nhà trường chỉ học các buổi sáng Thứ 2 – Thứ 6 và buổi chiều Thứ 2, Thứ 3.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ==================================================
           MỤC XLVIII: TIMELINE THỜI GIAN BUỔI SÁNG

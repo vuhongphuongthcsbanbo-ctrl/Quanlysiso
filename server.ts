@@ -23,6 +23,7 @@ interface ServerReportsStore {
   dailyOfficialReports: any[];
   periodReports: any[];
   attendanceReports: any[];
+  sessionRateLogs: any[];
   updatedAt: string;
 }
 
@@ -40,6 +41,7 @@ function readReportsStore(): ServerReportsStore {
         dailyOfficialReports: [],
         periodReports: [],
         attendanceReports: [],
+        sessionRateLogs: [],
         updatedAt: new Date().toISOString(),
       };
     }
@@ -49,6 +51,7 @@ function readReportsStore(): ServerReportsStore {
       dailyOfficialReports: Array.isArray(parsed.dailyOfficialReports) ? parsed.dailyOfficialReports : [],
       periodReports: Array.isArray(parsed.periodReports) ? parsed.periodReports : [],
       attendanceReports: Array.isArray(parsed.attendanceReports) ? parsed.attendanceReports : [],
+      sessionRateLogs: Array.isArray(parsed.sessionRateLogs) ? parsed.sessionRateLogs : [],
       updatedAt: parsed.updatedAt || new Date().toISOString(),
     };
   } catch (err) {
@@ -57,6 +60,7 @@ function readReportsStore(): ServerReportsStore {
       dailyOfficialReports: [],
       periodReports: [],
       attendanceReports: [],
+      sessionRateLogs: [],
       updatedAt: new Date().toISOString(),
     };
   }
@@ -77,6 +81,14 @@ function writeReportsStore(store: ServerReportsStore) {
 function normalizeServerSession(session?: string | null): 'MORNING' | 'AFTERNOON' {
   if (!session) return 'MORNING';
   const s = String(session).toUpperCase().trim();
+  if (s === 'AFTERNOON' || s === 'CHIEU' || s === 'CHIỀU') return 'AFTERNOON';
+  return 'MORNING';
+}
+
+function normalizeServerPeriodSession(session?: string | null): 'MORNING' | 'AFTERNOON' | 'COMBINED' {
+  if (!session) return 'MORNING';
+  const s = String(session).toUpperCase().trim();
+  if (s === 'COMBINED' || s === 'ALL' || s === 'BOTH' || s === 'FULL_DAY') return 'COMBINED';
   if (s === 'AFTERNOON' || s === 'CHIEU' || s === 'CHIỀU') return 'AFTERNOON';
   return 'MORNING';
 }
@@ -262,7 +274,7 @@ app.post('/api/reports/period', (req, res) => {
     return;
   }
   const store = readReportsStore();
-  const normSess = normalizeServerSession(report.session);
+  const normSess = normalizeServerPeriodSession(report.session);
   const normalized = { ...report, session: normSess };
   const idx = store.periodReports.findIndex(
     (r) => r.id === normalized.id || r.periodKey === normalized.periodKey
@@ -318,6 +330,54 @@ app.post('/api/reports/attendance-sync', (req, res) => {
   }
   writeReportsStore(store);
   res.json({ success: true, count: store.attendanceReports.length });
+});
+
+// 8. Lưu và quản lý sổ tỉ lệ chuyên cần từng buổi (SessionAttendanceRateRecord)
+app.post('/api/reports/session-rates', (req, res) => {
+  const incoming = Array.isArray(req.body?.records)
+    ? req.body.records
+    : req.body?.record
+    ? [req.body.record]
+    : req.body?.date && req.body?.session
+    ? [req.body]
+    : [];
+
+  if (incoming.length === 0) {
+    res.status(400).json({ success: false, message: 'Thiếu dữ liệu tỉ lệ chuyên cần buổi học.' });
+    return;
+  }
+
+  const store = readReportsStore();
+  let savedCount = 0;
+  for (const item of incoming) {
+    if (!item || !item.date) continue;
+    const normSess = normalizeServerSession(item.session);
+    const id = item.id || `rate_${item.date}_${normSess}`;
+    const normalized = { ...item, id, session: normSess };
+    const idx = store.sessionRateLogs.findIndex(
+      (r) => r.id === id || (r.date === normalized.date && normalizeServerSession(r.session) === normSess)
+    );
+    if (idx >= 0) {
+      store.sessionRateLogs[idx] = normalized;
+    } else {
+      store.sessionRateLogs.push(normalized);
+    }
+    savedCount++;
+  }
+
+  writeReportsStore(store);
+  res.json({ success: true, count: savedCount, total: store.sessionRateLogs.length });
+});
+
+app.delete('/api/reports/session-rates/:id', (req, res) => {
+  const { id } = req.params;
+  const store = readReportsStore();
+  const prevLen = store.sessionRateLogs.length;
+  store.sessionRateLogs = store.sessionRateLogs.filter((r) => r.id !== id);
+  if (store.sessionRateLogs.length !== prevLen) {
+    writeReportsStore(store);
+  }
+  res.json({ success: true });
 });
 
 

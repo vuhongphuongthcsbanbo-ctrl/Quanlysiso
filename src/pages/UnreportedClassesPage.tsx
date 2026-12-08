@@ -1,19 +1,16 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { storageService } from '../services/storageService';
-import { attendanceService } from '../services/attendanceService';
-import { formatVietnameseDate, getTodayDateString } from '../utils/formatters';
-import { SessionType, normalizeSession, getSessionDisplayName } from '../types';
+import { schoolCalendarService } from '../services/schoolCalendarService';
+import { formatVietnameseDate } from '../utils/formatters';
+import { SessionType } from '../types';
 import {
   AlertCircle,
   Phone,
-  Send,
-  Building2,
-  Filter,
   CheckCircle2,
   Sun,
   Sunset,
   CalendarRange,
-  Users,
+  CalendarOff,
   Clock,
 } from 'lucide-react';
 
@@ -28,9 +25,23 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
   currentDate,
   onNavigateToClassReport,
 }) => {
+  const settings = storageService.getSettings();
+  const daySchedule = useMemo(
+    () => schoolCalendarService.getScheduledSessionsForDate(currentDate, settings),
+    [currentDate, settings]
+  );
+
   const currentHour = new Date().getHours();
-  const [sessionFilter, setSessionFilter] = useState<UnreportedSessionFilter>(() => (currentHour >= 12 ? 'AFTERNOON' : 'MORNING'));
+  const [sessionFilter, setSessionFilter] = useState<UnreportedSessionFilter>(() =>
+    currentHour >= 12 && daySchedule.afternoon.required ? 'AFTERNOON' : 'MORNING'
+  );
   const [gradeFilter, setGradeFilter] = useState<number>(0);
+
+  useEffect(() => {
+    if (sessionFilter === 'AFTERNOON' && !daySchedule.afternoon.required && daySchedule.morning.required) {
+      setSessionFilter('MORNING');
+    }
+  }, [currentDate, daySchedule.afternoon.required, daySchedule.morning.required, sessionFilter]);
 
   const classes = useMemo(() => {
     return storageService.getClasses().filter(c => c.isActive);
@@ -56,7 +67,7 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
     return map;
   }, [afternoonReports]);
 
-  // Determine unreported classes
+  // Determine unreported classes (ONLY counting sessions that have school schedule)
   const unreportedList = useMemo(() => {
     return classes
       .map(cls => {
@@ -66,8 +77,8 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
         const morningSubmitted = mRep && mRep.status !== 'NOT_SUBMITTED' && (mRep.status as string) !== 'not_reported';
         const afternoonSubmitted = aRep && aRep.status !== 'NOT_SUBMITTED' && (aRep.status as string) !== 'not_reported';
 
-        const isMorningUnreported = !morningSubmitted;
-        const isAfternoonUnreported = !afternoonSubmitted;
+        const isMorningUnreported = daySchedule.morning.required && !morningSubmitted;
+        const isAfternoonUnreported = daySchedule.afternoon.required && !afternoonSubmitted;
 
         let isMatch = false;
         if (sessionFilter === 'MORNING') {
@@ -75,7 +86,6 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
         } else if (sessionFilter === 'AFTERNOON') {
           isMatch = isAfternoonUnreported;
         } else {
-          // BOTH: either morning or afternoon unreported
           isMatch = isMorningUnreported || isAfternoonUnreported;
         }
 
@@ -93,27 +103,39 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
         };
       })
       .filter(item => item.isMatch);
-  }, [classes, morningReportMap, afternoonReportMap, sessionFilter, gradeFilter]);
+  }, [classes, morningReportMap, afternoonReportMap, sessionFilter, gradeFilter, daySchedule]);
 
   // Statistics counters
   const totalClassesCount = classes.length;
-  const morningUnreportedCount = classes.filter(c => {
-    const r = morningReportMap.get(c.id);
-    return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
-  }).length;
+  const morningUnreportedCount = daySchedule.morning.required
+    ? classes.filter(c => {
+        const r = morningReportMap.get(c.id);
+        return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
+      }).length
+    : 0;
 
-  const afternoonUnreportedCount = classes.filter(c => {
-    const r = afternoonReportMap.get(c.id);
-    return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
-  }).length;
+  const afternoonUnreportedCount = daySchedule.afternoon.required
+    ? classes.filter(c => {
+        const r = afternoonReportMap.get(c.id);
+        return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
+      }).length
+    : 0;
 
-  const bothUnreportedCount = classes.filter(c => {
-    const mr = morningReportMap.get(c.id);
-    const ar = afternoonReportMap.get(c.id);
-    const mUn = !mr || mr.status === 'NOT_SUBMITTED' || (mr.status as string) === 'not_reported';
-    const aUn = !ar || ar.status === 'NOT_SUBMITTED' || (ar.status as string) === 'not_reported';
-    return mUn && aUn;
-  }).length;
+  const bothUnreportedCount =
+    daySchedule.morning.required && daySchedule.afternoon.required
+      ? classes.filter(c => {
+          const mr = morningReportMap.get(c.id);
+          const ar = afternoonReportMap.get(c.id);
+          const mUn = !mr || mr.status === 'NOT_SUBMITTED' || (mr.status as string) === 'not_reported';
+          const aUn = !ar || ar.status === 'NOT_SUBMITTED' || (ar.status as string) === 'not_reported';
+          return mUn && aUn;
+        }).length
+      : 0;
+
+  const isSelectedFilterNoSchool =
+    (sessionFilter === 'MORNING' && !daySchedule.morning.required) ||
+    (sessionFilter === 'AFTERNOON' && !daySchedule.afternoon.required) ||
+    (sessionFilter === 'BOTH' && !daySchedule.morning.required && !daySchedule.afternoon.required);
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 space-y-4">
@@ -121,14 +143,14 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
       <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="text-xs font-black text-rose-800 bg-rose-50 px-2.5 py-0.5 rounded-full uppercase tracking-wider inline-block">
-            Đôn đốc & Theo dõi điểm danh 2 buổi
+            Đôn đốc & Theo dõi điểm danh theo lịch học
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 mt-1 flex items-center gap-2">
             <AlertCircle className="w-6 h-6 text-rose-600" />
             <span>LỚP CHƯA BÁO CÁO SĨ SỐ</span>
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ngày {formatVietnameseDate(currentDate)} · Trường THCS Bản Bo (20 lớp học 2 buổi)
+            Ngày {formatVietnameseDate(currentDate)} · Sáng T2–T6, Chiều T2–T3 (các buổi không học không cần báo)
           </p>
         </div>
 
@@ -174,7 +196,7 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
               sessionFilter === 'MORNING' ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-800'
             }`}>
-              {morningUnreportedCount}/{totalClassesCount}
+              {daySchedule.morning.required ? `${morningUnreportedCount}/${totalClassesCount}` : 'Không học'}
             </span>
           </button>
 
@@ -193,7 +215,7 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
               sessionFilter === 'AFTERNOON' ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-800'
             }`}>
-              {afternoonUnreportedCount}/{totalClassesCount}
+              {daySchedule.afternoon.required ? `${afternoonUnreportedCount}/${totalClassesCount}` : 'Không học'}
             </span>
           </button>
 
@@ -208,18 +230,36 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
             }`}
           >
             <CalendarRange className="w-3.5 h-3.5" />
-            <span>CHƯA BÁO ĐỦ 2 BUỔI</span>
+            <span>CHƯA BÁO THEO LỊCH</span>
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
               sessionFilter === 'BOTH' ? 'bg-rose-800 text-white' : 'bg-slate-200 text-slate-800'
             }`}>
-              {bothUnreportedCount} lớp chưa báo cả 2
+              {daySchedule.morning.required && daySchedule.afternoon.required
+                ? `${bothUnreportedCount} lớp chưa báo cả 2`
+                : daySchedule.morning.required
+                ? `Chỉ học sáng (${morningUnreportedCount})`
+                : 'Nghỉ cả ngày'}
             </span>
           </button>
         </div>
       </div>
 
       {/* Nội dung kết quả */}
-      {unreportedList.length === 0 ? (
+      {isSelectedFilterNoSchool ? (
+        <div className="bg-slate-50 border border-slate-200 rounded-3xl p-8 text-center space-y-3">
+          <div className="w-14 h-14 bg-slate-200 text-slate-600 rounded-full flex items-center justify-center mx-auto">
+            <CalendarOff className="w-7 h-7" />
+          </div>
+          <h3 className="text-lg font-black text-slate-900">
+            KHÔNG CÓ LỊCH HỌC — KHÔNG CẦN BÁO SĨ SỐ
+          </h3>
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
+            {sessionFilter === 'AFTERNOON'
+              ? daySchedule.afternoon.reason
+              : daySchedule.morning.reason}. Nhà trường chỉ điểm danh buổi sáng Thứ 2 – Thứ 6 và buổi chiều Thứ 2, Thứ 3.
+          </p>
+        </div>
+      ) : unreportedList.length === 0 ? (
         <div className="bg-emerald-50 border border-emerald-300 rounded-3xl p-8 text-center space-y-3">
           <div className="w-14 h-14 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8" />
@@ -229,7 +269,7 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
               ? 'TẤT CẢ 20 LỚP ĐÃ GỬI BÁO CÁO BUỔI SÁNG!'
               : sessionFilter === 'AFTERNOON'
               ? 'TẤT CẢ 20 LỚP ĐÃ GỬI BÁO CÁO BUỔI CHIỀU!'
-              : 'TẤT CẢ 20 LỚP ĐÃ BÁO CÁO ĐẦY ĐỦ!'}
+              : 'TẤT CẢ 20 LỚP ĐÃ BÁO CÁO ĐẦY ĐỦ THEO LỊCH HỌC!'}
           </h3>
           <p className="text-xs text-emerald-800 max-w-md mx-auto">
             Không còn lớp nào chưa báo cáo trong phạm vi bộ lọc đã chọn. Tiến độ sĩ số Trường THCS Bản Bo đảm bảo 100%.
@@ -237,7 +277,7 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {unreportedList.map(({ cls, isMorningUnreported, isAfternoonUnreported, mRep, aRep }) => (
+          {unreportedList.map(({ cls, isMorningUnreported, isAfternoonUnreported }) => (
             <div
               key={cls.id}
               className="bg-white rounded-2xl p-4 border border-rose-200 shadow-xs space-y-3 hover:border-rose-300 transition-all"
@@ -287,7 +327,9 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
 
                 {/* Buổi chiều */}
                 <div className={`p-2 rounded-xl border ${
-                  isAfternoonUnreported
+                  !daySchedule.afternoon.required
+                    ? 'bg-slate-50 border-slate-200 text-slate-600'
+                    : isAfternoonUnreported
                     ? 'bg-rose-50/60 border-rose-200 text-rose-900'
                     : 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
                 }`}>
@@ -296,7 +338,11 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
                     Buổi chiều
                   </div>
                   <div className="font-black mt-0.5">
-                    {isAfternoonUnreported ? 'Chưa báo' : 'Đã nộp số liệu'}
+                    {!daySchedule.afternoon.required
+                      ? 'Không học'
+                      : isAfternoonUnreported
+                      ? 'Chưa báo'
+                      : 'Đã nộp số liệu'}
                   </div>
                 </div>
               </div>

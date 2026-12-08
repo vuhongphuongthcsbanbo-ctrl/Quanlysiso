@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
+import { schoolCalendarService } from '../services/schoolCalendarService';
 import { INITIAL_CLASSES } from '../data/initialSeedData';
 import { formatFullVietnameseDate, getTodayDateString } from '../utils/formatters';
 import { PageId } from '../components/common/Sidebar';
@@ -166,16 +167,23 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
     return storageService.getReportByDateAndClass(currentDate, assignedClass.id, 'AFTERNOON') || null;
   }, [currentDate, assignedClass.id]);
 
-  // Gợi ý thông minh theo thời gian (Mục LV)
+  const settings = storageService.getSettings();
+  const scheduled = useMemo(
+    () => schoolCalendarService.getScheduledSessionsForDate(currentDate, settings),
+    [currentDate, settings, refreshTick]
+  );
+
+  // Gợi ý thông minh theo thời gian & lịch học từng buổi
   const currentHour = new Date().getHours();
-  const recommendedSession: 'MORNING' | 'AFTERNOON' = currentHour >= 12 ? 'AFTERNOON' : 'MORNING';
+  const recommendedSession: 'MORNING' | 'AFTERNOON' =
+    currentHour >= 12 && scheduled.afternoon.required ? 'AFTERNOON' : 'MORNING';
 
   // Lựa chọn buổi hiển thị: BUỔI SÁNG, BUỔI CHIỀU hoặc TỔNG QUAN CẢ NGÀY
   const [activeSessionMode, setActiveSessionMode] = useState<TeacherSessionMode>(() => {
-    if (currentHour >= 12 && morningReport) {
+    if (currentHour >= 12 && scheduled.afternoon.required && morningReport) {
       return 'AFTERNOON';
     }
-    return 'MORNING';
+    return scheduled.morning.required ? 'MORNING' : 'FULL_DAY';
   });
 
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
@@ -289,6 +297,8 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
           onChange={setActiveSessionMode}
           morningReport={morningReport}
           afternoonReport={afternoonReport}
+          morningRequired={scheduled.morning.required}
+          afternoonRequired={scheduled.afternoon.required}
         />
 
         {/* 1. LỰA CHỌN BUỔI SÁNG */}
@@ -297,6 +307,8 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
             <MorningAttendanceCard
               report={morningReport}
               isRecommended={recommendedSession === 'MORNING'}
+              isRequired={scheduled.morning.required}
+              scheduleReason={scheduled.morning.reason}
               onSelect={() => onNavigate('attendance_report', 'MORNING')}
             />
           </div>
@@ -308,6 +320,8 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
             <AfternoonAttendanceCard
               report={afternoonReport}
               isRecommended={recommendedSession === 'AFTERNOON'}
+              isRequired={scheduled.afternoon.required}
+              scheduleReason={scheduled.afternoon.reason}
               onSelect={() => onNavigate('attendance_report', 'AFTERNOON')}
             />
           </div>

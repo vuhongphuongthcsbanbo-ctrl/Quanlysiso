@@ -5,7 +5,9 @@ import {
   SavedPeriodReport,
   SavedReportPeriodType,
   SessionType,
+  PeriodSessionType,
   getSessionDisplayName,
+  getPeriodSessionDisplayName,
 } from '../../types';
 import { storageService } from '../../services/storageService';
 import { calculatePercentage } from '../../services/reportCalculationService';
@@ -33,7 +35,7 @@ interface UnifiedArchiveEntry {
   title: string;
   subtitle: string;
   dateSortKey: string;
-  session: 'MORNING' | 'AFTERNOON';
+  session: PeriodSessionType;
   version: number;
   savedBy: string;
   savedByTitle: string;
@@ -324,7 +326,7 @@ export const ReportArchiveView: React.FC<ReportArchiveViewProps> = ({
                         </span>
                       </td>
                       <td className="p-3 text-center font-bold text-slate-700 whitespace-nowrap">
-                        {getSessionDisplayName(entry.session)}
+                        {getPeriodSessionDisplayName(entry.session)}
                       </td>
                       <td className="p-3 text-center">
                         <span className="font-mono font-bold bg-blue-100 text-blue-800 px-2 py-0.5 rounded text-[11px]">
@@ -586,7 +588,7 @@ export const ReportArchiveView: React.FC<ReportArchiveViewProps> = ({
               <div className="flex items-start justify-between border-b pb-3">
                 <div>
                   <span className="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded uppercase">
-                    Snapshot Phiên bản v{viewingPeriod.reportVersion || 1} · {getSessionDisplayName(viewingPeriod.session)}
+                    Snapshot Phiên bản v{viewingPeriod.reportVersion || 1} · {getPeriodSessionDisplayName(viewingPeriod.session)}
                     {viewingPeriod.isAutoSaved ? ' · Tự động lưu' : ''}
                   </span>
                   <h4 className="text-base font-extrabold text-slate-900 mt-1">

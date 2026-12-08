@@ -44,8 +44,8 @@ class ScheduledAttendanceService {
 
     const settings = storageService.getSettings();
 
-    // 1. Kiểm tra hôm nay có phải ngày học cần điểm danh không (Mục IV, LXXI, Test 8, Test 9)
-    const calendarCheck = schoolCalendarService.isAttendanceRequiredForDate(date, settings);
+    // 1. Kiểm tra buổi học hôm nay có lịch học & cần báo sĩ số hay không
+    const calendarCheck = schoolCalendarService.isSessionAttendanceRequired(date, session, settings);
     if (!calendarCheck.required && !options?.forceRun) {
       return {
         executedAt: getVietnamFullTimestamp(),
@@ -59,7 +59,7 @@ class ScheduledAttendanceService {
         remindersSentCount: 0,
         overdueAlertsSentCount: 0,
         logsCreated: [],
-        skippedReason: `Hôm nay không phải ngày học: ${calendarCheck.reason}. Không gửi nhắc nhở.`,
+        skippedReason: `${calendarCheck.reason}. Không gửi nhắc nhở.`,
       };
     }
 

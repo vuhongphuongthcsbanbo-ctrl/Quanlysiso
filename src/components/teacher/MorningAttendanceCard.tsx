@@ -1,18 +1,22 @@
 import React from 'react';
 import { AttendanceReport } from '../../types';
 import { SessionStatusBadge } from '../common/SessionStatusBadge';
-import { Sun, ClipboardCheck, AlertTriangle, CheckCircle2, Lock, ArrowRight } from 'lucide-react';
+import { Sun, ClipboardCheck, AlertTriangle, CheckCircle2, Lock, ArrowRight, CalendarOff } from 'lucide-react';
 import { storageService } from '../../services/storageService';
 
 interface MorningAttendanceCardProps {
   report: AttendanceReport | null;
   isRecommended: boolean;
+  isRequired?: boolean;
+  scheduleReason?: string;
   onSelect: () => void;
 }
 
 export const MorningAttendanceCard: React.FC<MorningAttendanceCardProps> = ({
   report,
   isRecommended,
+  isRequired = true,
+  scheduleReason,
   onSelect,
 }) => {
   const settings = storageService.getSettings();
@@ -28,7 +32,9 @@ export const MorningAttendanceCard: React.FC<MorningAttendanceCardProps> = ({
   return (
     <div
       className={`rounded-2xl border transition-all duration-200 overflow-hidden ${
-        isRevision
+        !isRequired && isUnsubmitted
+          ? 'bg-slate-50 border-slate-200'
+          : isRevision
           ? 'bg-rose-50/70 border-rose-400 ring-2 ring-rose-400/30'
           : isRecommended && isUnsubmitted
           ? 'bg-amber-50/50 border-amber-300 ring-2 ring-amber-400/30 shadow-md'
@@ -41,27 +47,37 @@ export const MorningAttendanceCard: React.FC<MorningAttendanceCardProps> = ({
         {/* Header: Buổi sáng */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-              <Sun className="w-5 h-5 text-amber-600" />
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              !isRequired && isUnsubmitted ? 'bg-slate-200 text-slate-500' : 'bg-amber-100 text-amber-700'
+            }`}>
+              <Sun className={`w-5 h-5 ${!isRequired && isUnsubmitted ? 'text-slate-500' : 'text-amber-600'}`} />
             </div>
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-black text-slate-900 uppercase">BUỔI SÁNG</span>
-                {isRecommended && isUnsubmitted && (
+                {isRequired && isRecommended && isUnsubmitted && (
                   <span className="px-1.5 py-0.5 text-[9px] font-black bg-amber-500 text-white rounded-md tracking-wider">
                     HIỆN TẠI
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-slate-500 font-medium">Báo cáo trước {deadlineStr}</div>
+              <div className="text-[11px] text-slate-500 font-medium">
+                {isRequired ? `Báo cáo trước ${deadlineStr}` : 'Không có lịch học buổi sáng'}
+              </div>
             </div>
           </div>
 
-          <SessionStatusBadge
-            status={report?.status}
-            timeStr={report?.approvedAt?.split(' ')[1] || report?.submittedAt?.split(' ')[1]}
-            size="sm"
-          />
+          {!isRequired && isUnsubmitted ? (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">
+              Không học
+            </span>
+          ) : (
+            <SessionStatusBadge
+              status={report?.status}
+              timeStr={report?.approvedAt?.split(' ')[1] || report?.submittedAt?.split(' ')[1]}
+              size="sm"
+            />
+          )}
         </div>
 
         {/* Số liệu thống kê nếu đã báo cáo */}
@@ -99,7 +115,14 @@ export const MorningAttendanceCard: React.FC<MorningAttendanceCardProps> = ({
 
         {/* Nút hành động */}
         <div>
-          {isUnsubmitted && (
+          {isUnsubmitted && !isRequired && (
+            <div className="p-3 bg-white border border-slate-200 rounded-xl flex items-center gap-2.5 text-xs text-slate-600">
+              <CalendarOff className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>{scheduleReason || 'Hôm nay không có lịch học Buổi Sáng – Không cần báo sĩ số.'}</span>
+            </div>
+          )}
+
+          {isUnsubmitted && isRequired && (
             <button
               type="button"
               onClick={onSelect}

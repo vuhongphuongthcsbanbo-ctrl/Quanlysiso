@@ -6,6 +6,7 @@ import {
   SchoolSettings,
 } from '../../types';
 import { attendanceDeadlineService, ClassDeadlineEvaluation } from '../../services/attendanceDeadlineService';
+import { schoolCalendarService } from '../../services/schoolCalendarService';
 import { ManualReminderDialog } from './ManualReminderDialog';
 import { getVietnamTimeString } from '../../utils/vietnamTime';
 import {
@@ -16,9 +17,7 @@ import {
   Bell,
   Eye,
   Send,
-  Sparkles,
-  ArrowRight,
-  ShieldCheck,
+  CalendarOff,
   AlertCircle,
   TrendingUp,
 } from 'lucide-react';
@@ -45,6 +44,8 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
   const [reminderTargetClass, setReminderTargetClass] = useState<SchoolClass | null>(null);
   const [isBulkReminderOpen, setIsBulkReminderOpen] = useState(false);
 
+  const sessionReq = schoolCalendarService.isSessionAttendanceRequired(currentDate, session, settings);
+
   const reportMap = new Map<string, AttendanceReport>();
   reports.forEach((r) => reportMap.set(r.classId, r));
 
@@ -69,7 +70,9 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
   });
 
   // Phân nhóm
-  const overdueClasses = evaluations.filter((e) => e.eval.deadlineStatus === 'OVERDUE');
+  const overdueClasses = sessionReq.required
+    ? evaluations.filter((e) => e.eval.deadlineStatus === 'OVERDUE')
+    : [];
   const revisionClasses = evaluations.filter(
     (e) => e.eval.reportStatus === 'REVISION_REQUIRED' || e.eval.deadlineStatus === 'OVERDUE_REVISION'
   );
@@ -77,19 +80,21 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
   const approvedClasses = evaluations.filter(
     (e) => e.eval.reportStatus === 'APPROVED' || e.eval.reportStatus === 'LOCKED'
   );
-  const unsubmittedClasses = evaluations.filter((e) => e.eval.reportStatus === 'NOT_SUBMITTED');
+  const unsubmittedClasses = sessionReq.required
+    ? evaluations.filter((e) => e.eval.reportStatus === 'NOT_SUBMITTED')
+    : [];
 
   // Sắp xếp các lớp cần xử lý ngay theo thứ tự ưu tiên (Mục XIV)
   // 1. Quá hạn chưa báo
   // 2. Cần chỉnh sửa quá hạn
   // 3. Chờ duyệt
   const urgentQueue = [...evaluations]
-    .filter((e) => e.eval.priorityRank <= 3)
+    .filter((e) => (sessionReq.required ? e.eval.priorityRank <= 3 : e.eval.reportStatus !== 'NOT_SUBMITTED' && e.eval.priorityRank <= 3))
     .sort((a, b) => a.eval.priorityRank - b.eval.priorityRank);
 
   const totalClasses = classes.length;
-  const isAllApproved = approvedClasses.length === totalClasses && revisionClasses.length === 0;
-  const isAllSubmitted = unsubmittedClasses.length === 0;
+  const isAllApproved = sessionReq.required && approvedClasses.length === totalClasses && revisionClasses.length === 0;
+  const isAllSubmitted = sessionReq.required && unsubmittedClasses.length === 0;
 
   // Danh sách ID các lớp chưa báo cáo để gửi bulk reminder
   const unsubmittedClassIds = unsubmittedClasses.map((e) => e.cls.id);
@@ -103,26 +108,40 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
         {/* Header Widget */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50 to-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-900 text-white flex items-center justify-center font-black shadow-xs">
-              <Clock className="w-5 h-5 text-amber-400" />
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-black shadow-xs ${
+              sessionReq.required ? 'bg-blue-900 text-white' : 'bg-slate-200 text-slate-600'
+            }`}>
+              {sessionReq.required ? (
+                <Clock className="w-5 h-5 text-amber-400" />
+              ) : (
+                <CalendarOff className="w-5 h-5 text-slate-600" />
+              )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-slate-900 text-base sm:text-lg tracking-tight">
                   THEO DÕI BÁO CÁO SĨ SỐ {session === 'AFTERNOON' ? 'BUỔI CHIỀU' : 'BUỔI SÁNG'}
                 </h3>
-                <span className="text-[11px] font-bold bg-blue-100 text-blue-900 px-2 py-0.5 rounded-full">
-                  Giờ hệ thống: {currentTime}
-                </span>
+                {sessionReq.required ? (
+                  <span className="text-[11px] font-bold bg-blue-100 text-blue-900 px-2 py-0.5 rounded-full">
+                    Giờ hệ thống: {currentTime}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-bold bg-slate-200 text-slate-700 px-2.5 py-0.5 rounded-full">
+                    Không học · Không cần báo sĩ số
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
-                Hạn chót: {session === 'AFTERNOON' ? (settings.afternoonDeadlineTime || '13:45') : (settings.morningDeadlineTime || '07:20')} · Giờ chốt dự kiến: {session === 'AFTERNOON' ? (settings.afternoonFinalizeTargetTime || '13:55') : (settings.morningFinalizeTargetTime || '07:30')}
+                {sessionReq.required
+                  ? `Hạn chót: ${session === 'AFTERNOON' ? (settings.afternoonDeadlineTime || '13:45') : (settings.morningDeadlineTime || '07:20')} · Giờ chốt dự kiến: ${session === 'AFTERNOON' ? (settings.afternoonFinalizeTargetTime || '13:55') : (settings.morningFinalizeTargetTime || '07:30')}`
+                  : sessionReq.reason}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {unsubmittedClassIds.length > 0 && (
+            {sessionReq.required && unsubmittedClassIds.length > 0 && (
               <button
                 type="button"
                 onClick={() => setIsBulkReminderOpen(true)}
@@ -145,6 +164,16 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
           </div>
         </div>
 
+        {!sessionReq.required && (
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center gap-3 text-xs text-slate-700">
+            <CalendarOff className="w-4 h-4 text-slate-500 shrink-0" />
+            <div>
+              <strong>{session === 'AFTERNOON' ? 'Buổi chiều' : 'Buổi sáng'} hôm nay không có lịch học ({sessionReq.reason}).</strong>{' '}
+              Giáo viên chủ nhiệm các lớp không cần báo sĩ số và hệ thống không tính quá hạn cho buổi này.
+            </div>
+          </div>
+        )}
+
         {/* 4 Summary Stats Blocks (Mục XIII, LXIV) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 border-b border-slate-100">
           {/* 1. Quá hạn chưa báo */}
@@ -154,13 +183,13 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
               <AlertCircle className={`w-4 h-4 ${overdueClasses.length > 0 ? 'text-rose-600' : 'text-slate-400'}`} />
             </div>
             <div className="flex items-baseline gap-1.5">
-              <span className={`text-2xl sm:text-3xl font-black ${overdueClasses.length > 0 ? 'text-rose-600' : 'text-slate-800'}`}>
+              <span className={`text-2xl sm:text-3xl font-black tabular-nums ${overdueClasses.length > 0 ? 'text-rose-600' : 'text-slate-800'}`}>
                 {overdueClasses.length}
               </span>
               <span className="text-xs text-slate-500 font-semibold">lớp</span>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {overdueClasses.length > 0 ? 'Cần Tổng phụ trách đôn đốc' : 'Không có lớp quá hạn'}
+              {!sessionReq.required ? 'Không yêu cầu báo' : overdueClasses.length > 0 ? 'Cần Tổng phụ trách đôn đốc' : 'Không có lớp quá hạn'}
             </p>
           </div>
 
@@ -367,6 +396,10 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
                 );
               })}
             </div>
+          </div>
+        ) : !sessionReq.required ? (
+          <div className="p-4 bg-slate-50 text-center text-xs text-slate-600 font-semibold">
+            Buổi này không học ({sessionReq.reason}) — Không cần báo sĩ số.
           </div>
         ) : (
           <div className="p-4 bg-emerald-50/50 text-center text-xs text-emerald-800 font-semibold">

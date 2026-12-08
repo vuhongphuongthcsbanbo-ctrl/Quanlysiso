@@ -9,6 +9,8 @@ interface TeacherSessionSelectorProps {
   onChange: (mode: TeacherSessionMode) => void;
   morningReport: AttendanceReport | null;
   afternoonReport: AttendanceReport | null;
+  morningRequired?: boolean;
+  afternoonRequired?: boolean;
   className?: string;
 }
 
@@ -17,11 +19,16 @@ export const TeacherSessionSelector: React.FC<TeacherSessionSelectorProps> = ({
   onChange,
   morningReport,
   afternoonReport,
+  morningRequired = true,
+  afternoonRequired = true,
   className = '',
 }) => {
   // Helper to get compact status badge info
-  const getSessionBadgeInfo = (report: AttendanceReport | null) => {
+  const getSessionBadgeInfo = (report: AttendanceReport | null, isRequired: boolean) => {
     if (!report || report.status === 'NOT_SUBMITTED' || (report.status as string) === 'not_reported') {
+      if (!isRequired) {
+        return { text: 'Không học', bg: 'bg-slate-200/80 text-slate-500', isDone: true };
+      }
       return { text: 'Chưa báo', bg: 'bg-slate-200 text-slate-700', isDone: false };
     }
     const s = String(report.status).toUpperCase();
@@ -37,11 +44,11 @@ export const TeacherSessionSelector: React.FC<TeacherSessionSelectorProps> = ({
     if (s === 'LOCKED') {
       return { text: 'Đã khóa', bg: 'bg-blue-100 text-blue-900 font-bold', isDone: true };
     }
-    return { text: 'Chưa báo', bg: 'bg-slate-200 text-slate-700', isDone: false };
+    return { text: isRequired ? 'Chưa báo' : 'Không học', bg: 'bg-slate-200 text-slate-700', isDone: !isRequired };
   };
 
-  const morningBadge = getSessionBadgeInfo(morningReport);
-  const afternoonBadge = getSessionBadgeInfo(afternoonReport);
+  const morningBadge = getSessionBadgeInfo(morningReport, morningRequired);
+  const afternoonBadge = getSessionBadgeInfo(afternoonReport, afternoonRequired);
 
   return (
     <div className={`w-full ${className}`}>

@@ -46,6 +46,8 @@ export const DEFAULT_SETTINGS: SchoolSettings = {
 
   // Cấu hình lịch học trong tuần (Mục IV)
   schoolDaysWeekly: [1, 2, 3, 4, 5], // Thứ 2 đến Thứ 6
+  morningSchoolDaysWeekly: [1, 2, 3, 4, 5], // Buổi sáng: Thứ 2 đến Thứ 6
+  afternoonSchoolDaysWeekly: [1, 2], // Buổi chiều: Chỉ Thứ 2 và Thứ 3
   enableSaturday: false,
   timezone: 'Asia/Ho_Chi_Minh',
 

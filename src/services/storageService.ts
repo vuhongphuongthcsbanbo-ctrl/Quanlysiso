@@ -12,7 +12,9 @@ import {
   BoardingType,
   ReportStatus,
   SessionType,
+  SessionAttendanceRateRecord,
   normalizeSession,
+  normalizePeriodSession,
   getSessionDisplayName,
 } from '../types';
 import { DEFAULT_SETTINGS } from '../config/constants';
@@ -44,6 +46,7 @@ export const STORAGE_KEYS = {
   NOTIFICATIONS: 'thcs_banbo_v2_notifications',
   REMINDER_LOGS: 'thcs_banbo_v2_reminder_logs',
   SCHOOL_CALENDAR: 'thcs_banbo_v2_school_calendar',
+  SESSION_RATES: 'thcs_banbo_v2_session_rates',
 };
 
 // Danh sách các học sinh đã xóa khỏi hệ thống (Bùi Thị Diệp Thanh 7A1, Lò Diệp Hân 7A1, Bùi Văn Kiệt 9A2)
@@ -512,10 +515,20 @@ class StorageService {
           parsed.supportContact.tptPhone = '0989 123 888';
         }
         parsed.fallbackProcedure = parsed.fallbackProcedure || DEFAULT_SETTINGS.fallbackProcedure;
+        if (!Array.isArray(parsed.morningSchoolDaysWeekly)) {
+          parsed.morningSchoolDaysWeekly = [...(DEFAULT_SETTINGS.morningSchoolDaysWeekly || [1, 2, 3, 4, 5])];
+        }
+        if (!Array.isArray(parsed.afternoonSchoolDaysWeekly)) {
+          parsed.afternoonSchoolDaysWeekly = [...(DEFAULT_SETTINGS.afternoonSchoolDaysWeekly || [1, 2])];
+        }
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
       } catch {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
       }
+    }
+
+    if (!localStorage.getItem(STORAGE_KEYS.SESSION_RATES)) {
+      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify([]));
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.REPORTS)) {
@@ -2152,7 +2165,7 @@ class StorageService {
   public savePeriodReport(report: SavedPeriodReport, options?: { silent?: boolean }) {
     try {
       const list = this.getPeriodReports();
-      const normSession = normalizeSession(report.session);
+      const normSession = normalizePeriodSession(report.session);
       const normalized: SavedPeriodReport = {
         ...report,
         session: normSession,
@@ -2185,6 +2198,112 @@ class StorageService {
       localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(filtered));
       this.deleteFromServer(`/api/reports/period/${encodeURIComponent(id)}`);
       supabaseService.deletePeriodReportFromSupabase(id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // SESSION ATTENDANCE RATES (LƯU TỈ LỆ CHUYÊN CẦN TỪNG BUỔI)
+  public getSessionAttendanceRates(): SessionAttendanceRateRecord[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SESSION_RATES);
+      const list: SessionAttendanceRateRecord[] = raw ? JSON.parse(raw) : [];
+      return [...list].sort((a, b) => {
+        if (b.date !== a.date) return b.date.localeCompare(a.date);
+        // Trong cùng ngày: Buổi Chiều đứng trước hoặc Buổi Sáng đứng trước — sắp xếp Sáng -> Chiều
+        return a.session === 'MORNING' ? -1 : 1;
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public getSessionAttendanceRate(date: string, session: SessionType = 'MORNING'): SessionAttendanceRateRecord | null {
+    const norm = normalizeSession(session);
+    return (
+      this.getSessionAttendanceRates().find(
+        r => r.date === date && normalizeSession(r.session) === norm
+      ) || null
+    );
+  }
+
+  public saveSessionAttendanceRate(
+    record: SessionAttendanceRateRecord,
+    options?: { silent?: boolean; skipServerSync?: boolean }
+  ) {
+    try {
+      const norm = normalizeSession(record.session);
+      const id = record.id || `rate_${record.date}_${norm}`;
+      const normalized: SessionAttendanceRateRecord = {
+        ...record,
+        id,
+        session: norm,
+      };
+      const list = this.getSessionAttendanceRates();
+      const idx = list.findIndex(
+        r => r.id === id || (r.date === normalized.date && normalizeSession(r.session) === norm)
+      );
+      if (idx >= 0) {
+        list[idx] = normalized;
+      } else {
+        list.unshift(normalized);
+      }
+      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(list));
+
+      if (!options?.skipServerSync) {
+        this.postToServer('/api/reports/session-rates', { record: normalized });
+      }
+      if (!options?.silent && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public saveSessionAttendanceRatesBatch(
+    records: SessionAttendanceRateRecord[],
+    options?: { silent?: boolean }
+  ) {
+    try {
+      if (!records || records.length === 0) return;
+      const list = this.getSessionAttendanceRates();
+      const map = new Map<string, SessionAttendanceRateRecord>();
+      for (const item of list) {
+        map.set(`${item.date}_${normalizeSession(item.session)}`, item);
+      }
+      const normalizedBatch: SessionAttendanceRateRecord[] = [];
+      for (const rec of records) {
+        const norm = normalizeSession(rec.session);
+        const normalized: SessionAttendanceRateRecord = {
+          ...rec,
+          id: rec.id || `rate_${rec.date}_${norm}`,
+          session: norm,
+        };
+        map.set(`${normalized.date}_${norm}`, normalized);
+        normalizedBatch.push(normalized);
+      }
+      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(Array.from(map.values())));
+      this.postToServer('/api/reports/session-rates', { records: normalizedBatch });
+      if (!options?.silent && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public deleteSessionAttendanceRate(id: string): boolean {
+    try {
+      const list = this.getSessionAttendanceRates();
+      const filtered = list.filter(r => r.id !== id);
+      if (filtered.length === list.length) return false;
+      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(filtered));
+      this.deleteFromServer(`/api/reports/session-rates/${encodeURIComponent(id)}`);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
       }
@@ -2290,6 +2409,33 @@ class StorageService {
         localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(Array.from(attMap.values())));
       }
 
+      // 4. Hợp nhất Session Attendance Rate Logs (Tỉ lệ chuyên cần từng buổi)
+      const serverRates: SessionAttendanceRateRecord[] = Array.isArray(data.sessionRateLogs) ? data.sessionRateLogs : [];
+      const localRates = this.getSessionAttendanceRates();
+      const ratesMap = new Map<string, SessionAttendanceRateRecord>();
+      for (const item of localRates) {
+        ratesMap.set(`${item.date}_${normalizeSession(item.session)}`, item);
+      }
+      for (const item of serverRates) {
+        const key = `${item.date}_${normalizeSession(item.session)}`;
+        const existing = ratesMap.get(key);
+        if (!existing || (item.updatedAt || '') > (existing.updatedAt || '')) {
+          ratesMap.set(key, item);
+          changed = true;
+        }
+      }
+      const mergedRates = Array.from(ratesMap.values());
+      if (mergedRates.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(mergedRates));
+        const toPush = mergedRates.filter(item => {
+          const srv = serverRates.find(r => r.date === item.date && normalizeSession(r.session) === normalizeSession(item.session));
+          return !srv || (item.updatedAt || '') > (srv.updatedAt || '');
+        });
+        if (toPush.length > 0) {
+          this.postToServer('/api/reports/session-rates', { records: toPush });
+        }
+      }
+
       if (changed && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
       }
@@ -2303,7 +2449,18 @@ class StorageService {
     this.init();
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
-      return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : DEFAULT_SETTINGS;
+      if (!raw) return DEFAULT_SETTINGS;
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        morningSchoolDaysWeekly: Array.isArray(parsed.morningSchoolDaysWeekly)
+          ? parsed.morningSchoolDaysWeekly
+          : DEFAULT_SETTINGS.morningSchoolDaysWeekly,
+        afternoonSchoolDaysWeekly: Array.isArray(parsed.afternoonSchoolDaysWeekly)
+          ? parsed.afternoonSchoolDaysWeekly
+          : DEFAULT_SETTINGS.afternoonSchoolDaysWeekly,
+      };
     } catch {
       return DEFAULT_SETTINGS;
     }
@@ -2375,6 +2532,7 @@ class StorageService {
       reports: this.getReports(),
       dailyOfficialReports: this.getAllDailyOfficialReports(),
       periodReports: this.getPeriodReports(),
+      sessionRateLogs: this.getSessionAttendanceRates(),
       settings: this.getSettings(),
       auditLogs: this.getAuditLogs(),
     };
@@ -2397,6 +2555,9 @@ class StorageService {
       }
       if (parsed.periodReports) {
         localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(parsed.periodReports));
+      }
+      if (parsed.sessionRateLogs) {
+        localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(parsed.sessionRateLogs));
       }
       if (parsed.settings) localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed.settings));
       if (parsed.auditLogs) localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(parsed.auditLogs));

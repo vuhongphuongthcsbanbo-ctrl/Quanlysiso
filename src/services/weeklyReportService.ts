@@ -1,6 +1,6 @@
-import { AttendanceReport, SchoolClass, SessionType, normalizeSession } from '../types';
+import { SessionType, normalizeSession } from '../types';
 import { storageService } from './storageService';
-import { calculateAttendanceRate, calculatePercentage, filterApprovedReports, isSchoolDay } from './reportCalculationService';
+import { calculateAttendanceRate, calculatePercentage, filterApprovedReports, isSchoolSession } from './reportCalculationService';
 
 export interface WeeklyClassStat {
   classId: string;
@@ -27,6 +27,7 @@ export interface WeeklyAttendanceSummary {
   weekLabel: string;
   startDate: string;
   endDate: string;
+  session: 'MORNING' | 'AFTERNOON';
   schoolDaysCount: number;
   totalStudentsRoster: number;
   totalExpectedSessions: number;
@@ -116,7 +117,7 @@ class WeeklyReportService {
 
     const daysBreakdown = dateList.map(dt => {
       const dObj = new Date(dt);
-      const isDayRequired = isSchoolDay(dt, settings);
+      const isDayRequired = isSchoolSession(dt, normSession, settings);
       if (isDayRequired) actualSchoolDaysCount++;
 
       const dayReports = filterApprovedReports(allReports.filter(r => r.date === dt));
@@ -223,6 +224,7 @@ class WeeklyReportService {
       weekLabel: `Từ ${startDate} đến ${endDate}`,
       startDate,
       endDate,
+      session: normSession,
       schoolDaysCount: actualSchoolDaysCount,
       totalStudentsRoster: allStudents.length,
       totalExpectedSessions,

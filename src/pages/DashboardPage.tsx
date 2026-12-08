@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
 import { attendanceService, SchoolDashboardStats, GradeSummary } from '../services/attendanceService';
 import { dailyReportService } from '../services/dailyReportService';
+import { schoolCalendarService } from '../services/schoolCalendarService';
 import { exportService } from '../services/exportService';
 import { formatFullVietnameseDate, getTodayDateString } from '../utils/formatters';
 import { PageId } from '../components/common/Sidebar';
@@ -91,13 +92,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     };
   }, []);
 
-  // Smart default session based on current time (Mục LV, XIX)
+  // Weekly per-session schedule check (Sáng T2-T6, Chiều T2-T3)
+  const daySchedule = useMemo(
+    () => schoolCalendarService.getScheduledSessionsForDate(currentDate, settings),
+    [currentDate, settings, refreshTick]
+  );
+
+  // Smart default session based on current time & school schedule (Mục LV, XIX)
   const currentHour = new Date().getHours();
-  const [adminView, setAdminView] = useState<AdminDashboardSessionView>(() => (currentHour >= 12 ? 'AFTERNOON' : 'MORNING'));
+  const [adminView, setAdminView] = useState<AdminDashboardSessionView>(() =>
+    currentHour >= 12 && daySchedule.afternoon.required ? 'AFTERNOON' : 'MORNING'
+  );
+
+  useEffect(() => {
+    if (adminView === 'AFTERNOON' && !daySchedule.afternoon.required && daySchedule.morning.required) {
+      setAdminView('MORNING');
+    }
+  }, [currentDate, daySchedule.afternoon.required, daySchedule.morning.required]);
 
   // Active session for queries (MORNING or AFTERNOON)
   const activeSession: SessionType = adminView === 'AFTERNOON' ? 'AFTERNOON' : 'MORNING';
   const filterSession = activeSession;
+  const activeSessionReq = activeSession === 'AFTERNOON' ? daySchedule.afternoon : daySchedule.morning;
 
   const [activeStatusFilter, setActiveStatusFilter] = useState<string>('ALL');
   const [activeGradeFilter, setActiveGradeFilter] = useState<number>(0);
@@ -355,6 +371,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 morningTotal={morningStats.totalClasses}
                 afternoonSubmitted={afternoonStats.submittedClassesCount}
                 afternoonTotal={afternoonStats.totalClasses}
+                morningRequired={daySchedule.morning.required}
+                afternoonRequired={daySchedule.afternoon.required}
               />
             </div>
           </div>
@@ -554,8 +572,35 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           morningTotal={20}
           afternoonSubmitted={afternoonStats.submittedClassesCount}
           afternoonTotal={20}
+          morningRequired={daySchedule.morning.required}
+          afternoonRequired={daySchedule.afternoon.required}
         />
       </div>
+
+      {adminView !== 'FULL_DAY' && !activeSessionReq.required && (
+        <div className="bg-slate-100 border border-slate-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-slate-800">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-slate-600 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <div className="font-black text-sm text-slate-900">
+                {activeSession === 'AFTERNOON' ? 'BUỔI CHIỀU' : 'BUỔI SÁNG'} HÔM NAY KHÔNG CÓ LỊCH HỌC — KHÔNG CẦN BÁO SĨ SỐ
+              </div>
+              <p className="text-slate-600">
+                {activeSessionReq.reason}. Nhà trường học buổi sáng Thứ 2 – Thứ 6 và buổi chiều Thứ 2, Thứ 3; các buổi chiều Thứ 4 – Thứ 6 và Thứ 7, Chủ nhật được nghỉ không điểm danh.
+              </p>
+            </div>
+          </div>
+          {daySchedule.morning.required && activeSession === 'AFTERNOON' && (
+            <button
+              type="button"
+              onClick={() => setAdminView('MORNING')}
+              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors"
+            >
+              Chuyển sang Buổi Sáng
+            </button>
+          )}
+        </div>
+      )}
 
       {/* ==================================================
           MỤC XIII, XIV, LXIII, LXIV: THEO DÕI BÁO CÁO SĨ SỐ BUỔI SÁNG & CẦN XỬ LÝ NGAY
@@ -610,15 +655,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="pt-2 flex flex-wrap items-center gap-2.5 text-xs">
               <div className="bg-white/10 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-2">
                 <span className="text-amber-300 font-black">BUỔI SÁNG:</span>
-                <span className="text-slate-200">{morningStats.submittedClassesCount}/20 đã gửi</span>
-                <span className="text-slate-500">|</span>
-                <span className="text-emerald-400 font-bold">{morningStats.approvedClassesCount}/20 đã duyệt</span>
+                {daySchedule.morning.required ? (
+                  <>
+                    <span className="text-slate-200">{morningStats.submittedClassesCount}/20 đã gửi</span>
+                    <span className="text-slate-500">|</span>
+                    <span className="text-emerald-400 font-bold">{morningStats.approvedClassesCount}/20 đã duyệt</span>
+                  </>
+                ) : (
+                  <span className="text-slate-300 font-semibold">Không học · Không cần báo sĩ số</span>
+                )}
               </div>
               <div className="bg-white/10 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-2">
                 <span className="text-blue-300 font-black">BUỔI CHIỀU:</span>
-                <span className="text-slate-200">{afternoonStats.submittedClassesCount}/20 đã gửi</span>
-                <span className="text-slate-500">|</span>
-                <span className="text-emerald-400 font-bold">{afternoonStats.approvedClassesCount}/20 đã duyệt</span>
+                {daySchedule.afternoon.required ? (
+                  <>
+                    <span className="text-slate-200">{afternoonStats.submittedClassesCount}/20 đã gửi</span>
+                    <span className="text-slate-500">|</span>
+                    <span className="text-emerald-400 font-bold">{afternoonStats.approvedClassesCount}/20 đã duyệt</span>
+                  </>
+                ) : (
+                  <span className="text-slate-300 font-semibold">Không học · Không cần báo sĩ số</span>
+                )}
               </div>
             </div>
           </div>
@@ -1162,6 +1219,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       ================================================== */}
       {adminView === 'FULL_DAY' ? (
         <DailySessionsOverview
+          currentDate={currentDate}
           classes={classes}
           morningReports={morningReports}
           afternoonReports={afternoonReports}

@@ -1,21 +1,19 @@
 import React, { useMemo } from 'react';
 import { SchoolClass, AttendanceReport, SessionType } from '../../types';
 import { SessionStatusBadge } from '../common/SessionStatusBadge';
+import { schoolCalendarService } from '../../services/schoolCalendarService';
+import { storageService } from '../../services/storageService';
 import {
   Sun,
   Sunset,
   CalendarRange,
-  Users,
   UtensilsCrossed,
   CheckCircle2,
-  AlertTriangle,
   ArrowRight,
   ClipboardCheck,
-  UserCheck,
   UserX,
-  Clock,
   ShieldCheck,
-  Sparkles,
+  CalendarOff,
 } from 'lucide-react';
 
 interface TeacherDailyOverviewCardProps {
@@ -108,6 +106,10 @@ export const TeacherDailyOverviewCard: React.FC<TeacherDailyOverviewCardProps> =
   }, [morningReport, afternoonReport]);
 
   const hasAnyReport = Boolean(morningReport || afternoonReport);
+  const scheduled = useMemo(
+    () => schoolCalendarService.getScheduledSessionsForDate(currentDate, storageService.getSettings()),
+    [currentDate]
+  );
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden space-y-4">
@@ -137,18 +139,30 @@ export const TeacherDailyOverviewCard: React.FC<TeacherDailyOverviewCardProps> =
         {/* 2. So sánh 2 buổi Sáng & Chiều (2 Cột trực quan) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* CỘT BUỔI SÁNG */}
-          <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-3">
+          <div className={`rounded-xl border p-3.5 space-y-3 ${
+            scheduled.morning.required || morningReport
+              ? 'border-amber-200 bg-amber-50/40'
+              : 'border-slate-200 bg-slate-50'
+          }`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
-                  <Sun className="w-4 h-4 text-amber-600" />
+                <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${
+                  scheduled.morning.required || morningReport ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-500'
+                }`}>
+                  <Sun className="w-4 h-4" />
                 </div>
                 <div>
                   <div className="text-xs font-black text-slate-900 uppercase">BUỔI SÁNG</div>
-                  <div className="text-[10px] text-slate-500">Trước 07:45</div>
+                  <div className="text-[10px] text-slate-500">
+                    {scheduled.morning.required ? 'Sáng T2 – T6' : 'Không học'}
+                  </div>
                 </div>
               </div>
-              <SessionStatusBadge status={morningReport?.status} size="sm" />
+              {!scheduled.morning.required && !morningReport ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">Không học</span>
+              ) : (
+                <SessionStatusBadge status={morningReport?.status} size="sm" />
+              )}
             </div>
 
             {morningReport ? (
@@ -166,36 +180,55 @@ export const TeacherDailyOverviewCard: React.FC<TeacherDailyOverviewCardProps> =
                   <div className="font-black text-amber-800 text-sm mt-0.5">{morningReport.boardingPresent}</div>
                 </div>
               </div>
+            ) : !scheduled.morning.required ? (
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200 text-center text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                <CalendarOff className="w-3.5 h-3.5 text-slate-400" />
+                <span>Không học – Không cần báo sĩ số</span>
+              </div>
             ) : (
               <div className="bg-white/80 p-2.5 rounded-xl border border-amber-100 text-center text-xs text-amber-800 italic">
                 Chưa có báo cáo sĩ số buổi sáng
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => onSelectSession('MORNING')}
-              className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>{morningReport ? 'XEM / SỬA BÁO CÁO SÁNG' : 'BÁO SĨ SỐ BUỔI SÁNG'}</span>
-              <ArrowRight className="w-3.5 h-3.5 ml-auto" />
-            </button>
+            {(scheduled.morning.required || morningReport) && (
+              <button
+                type="button"
+                onClick={() => onSelectSession('MORNING')}
+                className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>{morningReport ? 'XEM / SỬA BÁO CÁO SÁNG' : 'BÁO SĨ SỐ BUỔI SÁNG'}</span>
+                <ArrowRight className="w-3.5 h-3.5 ml-auto" />
+              </button>
+            )}
           </div>
 
           {/* CỘT BUỔI CHIỀU */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-3">
+          <div className={`rounded-xl border p-3.5 space-y-3 ${
+            scheduled.afternoon.required || afternoonReport
+              ? 'border-blue-200 bg-blue-50/40'
+              : 'border-slate-200 bg-slate-50'
+          }`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
-                  <Sunset className="w-4 h-4 text-blue-600" />
+                <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${
+                  scheduled.afternoon.required || afternoonReport ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-500'
+                }`}>
+                  <Sunset className="w-4 h-4" />
                 </div>
                 <div>
                   <div className="text-xs font-black text-slate-900 uppercase">BUỔI CHIỀU</div>
-                  <div className="text-[10px] text-slate-500">Trước 13:45</div>
+                  <div className="text-[10px] text-slate-500">
+                    {scheduled.afternoon.required ? 'Chiều T2 & T3' : 'Không học'}
+                  </div>
                 </div>
               </div>
-              <SessionStatusBadge status={afternoonReport?.status} size="sm" />
+              {!scheduled.afternoon.required && !afternoonReport ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">Không học</span>
+              ) : (
+                <SessionStatusBadge status={afternoonReport?.status} size="sm" />
+              )}
             </div>
 
             {afternoonReport ? (
@@ -213,21 +246,28 @@ export const TeacherDailyOverviewCard: React.FC<TeacherDailyOverviewCardProps> =
                   <div className="font-black text-blue-800 text-sm mt-0.5">{afternoonReport.nonBoardingPresent}</div>
                 </div>
               </div>
+            ) : !scheduled.afternoon.required ? (
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200 text-center text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                <CalendarOff className="w-3.5 h-3.5 text-slate-400" />
+                <span>Không học – Không cần báo sĩ số</span>
+              </div>
             ) : (
               <div className="bg-white/80 p-2.5 rounded-xl border border-blue-100 text-center text-xs text-blue-800 italic">
                 Chưa có báo cáo sĩ số buổi chiều
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => onSelectSession('AFTERNOON')}
-              className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>{afternoonReport ? 'XEM / SỬA BÁO CÁO CHIỀU' : 'BÁO SĨ SỐ BUỔI CHIỀU'}</span>
-              <ArrowRight className="w-3.5 h-3.5 ml-auto" />
-            </button>
+            {(scheduled.afternoon.required || afternoonReport) && (
+              <button
+                type="button"
+                onClick={() => onSelectSession('AFTERNOON')}
+                className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>{afternoonReport ? 'XEM / SỬA BÁO CÁO CHIỀU' : 'BÁO SĨ SỐ BUỔI CHIỀU'}</span>
+                <ArrowRight className="w-3.5 h-3.5 ml-auto" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -336,7 +376,7 @@ export const TeacherDailyOverviewCard: React.FC<TeacherDailyOverviewCardProps> =
         <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
           <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
           <div>
-            <strong>Quy định THCS Bản Bo:</strong> Báo cáo sĩ số buổi sáng hoàn thành trước <strong>07:45</strong>, buổi chiều trước <strong>13:45</strong>. Tổng phụ trách đội sẽ kiểm tra và phê duyệt độc lập từng buổi.
+            <strong>Lịch học THCS Bản Bo:</strong> Buổi Sáng học <strong>Thứ 2 – Thứ 6</strong>, Buổi Chiều chỉ học <strong>Thứ 2 &amp; Thứ 3</strong>. Chiều Thứ 4, 5, 6 và Thứ 7, Chủ nhật không học nên không cần báo sĩ số.
           </div>
         </div>
       </div>

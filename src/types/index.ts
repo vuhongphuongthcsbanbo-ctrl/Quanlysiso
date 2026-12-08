@@ -191,6 +191,23 @@ export function getSessionDisplayName(session?: string | null): string {
   return normalizeSession(session) === 'AFTERNOON' ? 'BUỔI CHIỀU' : 'BUỔI SÁNG';
 }
 
+export function normalizePeriodSession(session?: string | null): PeriodSessionType {
+  if (!session) return 'MORNING';
+  const s = session.toString().toUpperCase().trim();
+  if (s === 'COMBINED' || s === 'ALL' || s === 'BOTH' || s === 'FULL_DAY' || s === 'CẢ THÁNG' || s === 'CA THANG') {
+    return 'COMBINED';
+  }
+  if (s === 'AFTERNOON' || s === 'CHIEU' || s === 'CHIỀU') return 'AFTERNOON';
+  return 'MORNING';
+}
+
+export function getPeriodSessionDisplayName(session?: string | null): string {
+  const norm = normalizePeriodSession(session);
+  if (norm === 'COMBINED') return 'CẢ THÁNG (SÁNG + CHIỀU)';
+  if (norm === 'AFTERNOON') return 'BUỔI CHIỀU';
+  return 'BUỔI SÁNG';
+}
+
 export type ReportStatus =
   | 'NOT_SUBMITTED' // Chưa báo cáo
   | 'PENDING_APPROVAL' // Chờ Tổng phụ trách duyệt
@@ -429,6 +446,8 @@ export interface SchoolSettings {
 
   // Cấu hình lịch học trong tuần (Mục IV)
   schoolDaysWeekly?: number[]; // [1, 2, 3, 4, 5] (Thứ 2 đến Thứ 6)
+  morningSchoolDaysWeekly?: number[]; // Buổi sáng: [1, 2, 3, 4, 5] (Thứ 2 đến Thứ 6)
+  afternoonSchoolDaysWeekly?: number[]; // Buổi chiều: [1, 2] (Chỉ Thứ 2 và Thứ 3)
   enableSaturday?: boolean; // false / true nếu học Thứ 7
   timezone?: string; // 'Asia/Ho_Chi_Minh'
 
@@ -586,6 +605,8 @@ export interface SchoolCalendarDay {
   dayType: DayType;
   title: string;
   isAttendanceRequired: boolean;
+  morningRequired?: boolean;
+  afternoonRequired?: boolean;
   note?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -632,13 +653,15 @@ export interface SavedPeriodVersionHistoryItem {
   expectedSessions: number;
 }
 
+export type PeriodSessionType = 'MORNING' | 'AFTERNOON' | 'COMBINED';
+
 export interface SavedPeriodReport {
   id: string;
   periodType: SavedReportPeriodType;
   periodKey: string;
   title: string;
   schoolYearId: string;
-  session: 'MORNING' | 'AFTERNOON';
+  session: PeriodSessionType;
   startDate: string;
   endDate: string;
   month?: number;
@@ -650,6 +673,8 @@ export interface SavedPeriodReport {
   savedByTitle?: string;
   notes?: string;
   schoolDaysCount: number;
+  morningScheduledDaysCount?: number;
+  afternoonScheduledDaysCount?: number;
   totalClasses: number;
   totalStudentsRoster: number;
   totalExpectedSessions: number;
@@ -663,6 +688,8 @@ export interface SavedPeriodReport {
   boardingPresent?: number;
   boardingAbsent?: number;
   attendanceRate: number;
+  morningAttendanceRate?: number;
+  afternoonAttendanceRate?: number;
   absentRate?: number;
   excusedRate?: number;
   unexcusedRate?: number;
@@ -678,6 +705,71 @@ export interface SavedPeriodReport {
   createdAt: string;
   updatedAt: string;
 }
+
+// ==========================================
+// BẢNG LƯU TỈ LỆ CHUYÊN CẦN TỪNG BUỔI (DỄ KIỂM TRA & ĐỐI SOÁT)
+// ==========================================
+
+export interface SessionAttendanceRateClassItem {
+  classId: string;
+  className: string;
+  grade: number;
+  teacherName: string;
+  totalStudents: number;
+  presentCount: number;
+  absentCount: number;
+  excusedAbsentCount: number;
+  unexcusedAbsentCount: number;
+  lateCount: number;
+  attendanceRate: number;
+  status: ReportStatus;
+}
+
+export interface SessionAttendanceRateGradeItem {
+  grade: number;
+  gradeLabel: string;
+  totalStudents: number;
+  presentCount: number;
+  absentCount: number;
+  attendanceRate: number;
+}
+
+export interface SessionAttendanceRateRecord {
+  id: string; // rate_YYYY-MM-DD_MORNING | rate_YYYY-MM-DD_AFTERNOON
+  date: string; // YYYY-MM-DD
+  dayOfWeek: number; // 0..6
+  dayOfWeekLabel: string; // Thứ Hai ... Chủ nhật
+  session: 'MORNING' | 'AFTERNOON';
+  sessionLabel: string; // Buổi Sáng | Buổi Chiều
+  schoolYearId: string;
+  isScheduledSession: boolean;
+  scheduleReason?: string;
+  totalClasses: number;
+  submittedClasses: number;
+  approvedClasses: number;
+  lockedClasses: number;
+  totalStudentsRoster: number;
+  confirmedStudents: number;
+  presentCount: number;
+  absentCount: number;
+  excusedAbsentCount: number;
+  unexcusedAbsentCount: number;
+  lateCount: number;
+  boardingTotal: number;
+  boardingPresent: number;
+  nonBoardingTotal: number;
+  nonBoardingPresent: number;
+  attendanceRate: number; // % chuyên cần riêng buổi này (có mặt / đã xác nhận)
+  absentRate: number;
+  boardingRate: number;
+  status: 'NO_DATA' | 'PRELIMINARY' | 'OFFICIAL' | 'LOCKED';
+  classRates: SessionAttendanceRateClassItem[];
+  gradeRates: SessionAttendanceRateGradeItem[];
+  savedAt: string;
+  savedBy: string;
+  updatedAt: string;
+}
+
 
 
 

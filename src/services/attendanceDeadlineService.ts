@@ -12,6 +12,7 @@ import {
   calculateRemainingMinutes,
 } from '../utils/vietnamTime';
 import { storageService } from './storageService';
+import { schoolCalendarService } from './schoolCalendarService';
 
 export interface ClassDeadlineEvaluation {
   classId: string;
@@ -42,6 +43,8 @@ export interface MorningTimelineState {
   }[];
   isFinalized: boolean;
   isAllApproved: boolean;
+  isSessionRequired: boolean;
+  sessionScheduleReason: string;
   totalClasses: number;
   submittedClassesCount: number;
   approvedClassesCount: number;
@@ -170,6 +173,23 @@ class AttendanceDeadlineService {
     }
 
     // 5. Chưa nộp báo cáo (NOT_SUBMITTED)
+    // Kiểm tra buổi học này có lịch học hay không (VD: Chiều T4, T5, T6 & cả ngày T7, CN không học)
+    const sessionReq = schoolCalendarService.isSessionAttendanceRequired(date, session, s);
+    if (!sessionReq.required) {
+      return {
+        classId,
+        reportStatus: 'NOT_SUBMITTED',
+        deadlineStatus: 'BEFORE_START',
+        isOverdue: false,
+        overdueMinutes: 0,
+        timeRemainingMinutes: null,
+        canSubmit: false,
+        blockReason: sessionReq.reason,
+        priorityRank: 6,
+        deadlineTime,
+      };
+    }
+
     // Trường hợp trước giờ mở báo cáo
     if (currentMin < startMin) {
       const allowEarly = isAfternoon
@@ -259,6 +279,9 @@ class AttendanceDeadlineService {
     const deadlineMin = parseTimeStringToMinutes(deadlineTime);
     const finalizeMin = parseTimeStringToMinutes(finalizeTargetTime);
 
+    // Kiểm tra buổi học có lịch học hay không
+    const sessionReq = schoolCalendarService.isSessionAttendanceRequired(date, session, s);
+
     // Kiểm tra báo cáo chính thức đã chốt chưa
     const dailyReport = storageService.getDailyOfficialReport(date, session);
     const isFinalized = dailyReport?.reportStatus === 'LOCKED' || dailyReport?.reportStatus === 'OFFICIAL';
@@ -341,7 +364,11 @@ class AttendanceDeadlineService {
     let currentStepLabel = 'Đang nhận báo cáo';
     let currentStepIndex = 0;
 
-    if (isFinalized) {
+    if (!sessionReq.required && !isFinalized) {
+      currentStepKey = 'BEFORE_START';
+      currentStepLabel = sessionReq.reason;
+      currentStepIndex = 0;
+    } else if (isFinalized) {
       currentStepKey = 'FINALIZED';
       currentStepLabel = `Đã chốt sổ sĩ số toàn trường (${sessionLabel})`;
       currentStepIndex = 5;
@@ -378,10 +405,12 @@ class AttendanceDeadlineService {
       steps,
       isFinalized,
       isAllApproved,
+      isSessionRequired: sessionReq.required,
+      sessionScheduleReason: sessionReq.reason,
       totalClasses: classes.length,
       submittedClassesCount: submittedCount,
       approvedClassesCount: approvedCount,
-      overdueClassesCount: overdueCount,
+      overdueClassesCount: sessionReq.required ? overdueCount : 0,
       revisionClassesCount: revisionCount,
       pendingClassesCount: pendingCount,
     };

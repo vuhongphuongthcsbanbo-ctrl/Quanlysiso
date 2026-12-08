@@ -1,6 +1,7 @@
 import React from 'react';
 import { AttendanceReport, SchoolClass, SchoolSettings, SessionType } from '../../types';
 import { attendanceDeadlineService } from '../../services/attendanceDeadlineService';
+import { schoolCalendarService } from '../../services/schoolCalendarService';
 import { getVietnamTimeString } from '../../utils/vietnamTime';
 import {
   Clock,
@@ -10,7 +11,7 @@ import {
   RotateCcw,
   Send,
   ArrowRight,
-  ShieldAlert,
+  CalendarOff,
 } from 'lucide-react';
 
 interface AttendanceReminderBannerProps {
@@ -44,6 +45,26 @@ export const AttendanceReminderBanner: React.FC<AttendanceReminderBannerProps> =
   const sessionLabel = isAfternoon ? 'buổi chiều' : 'buổi sáng';
   const startTime = isAfternoon ? (settings.afternoonStartTime || '13:00') : (settings.morningStartTime || '06:45');
   const deadlineTime = isAfternoon ? (settings.afternoonDeadlineTime || '13:45') : (settings.morningDeadlineTime || '07:20');
+  const sessionReq = schoolCalendarService.isSessionAttendanceRequired(currentDate, session, settings);
+
+  // 0. Trường hợp buổi học không có lịch học -> Không cần báo sĩ số
+  if (!sessionReq.required && evaluation.reportStatus === 'NOT_SUBMITTED') {
+    return (
+      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center gap-3 text-slate-700 shadow-2xs">
+        <div className="w-10 h-10 rounded-xl bg-slate-200 text-slate-600 flex items-center justify-center shrink-0">
+          <CalendarOff className="w-5 h-5" />
+        </div>
+        <div className="min-w-0">
+          <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">
+            KHÔNG CÓ LỊCH HỌC ({sessionLabel.toUpperCase()}) – KHÔNG CẦN BÁO SĨ SỐ
+          </h4>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {sessionReq.reason}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   // 1. Trường hợp Báo cáo đã được duyệt
   if (evaluation.reportStatus === 'APPROVED' || evaluation.reportStatus === 'LOCKED') {

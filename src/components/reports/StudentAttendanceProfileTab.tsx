@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { studentAttendanceReportService } from '../../services/studentAttendanceReportService';
-import { Student } from '../../types';
+import { Student, normalizeSession } from '../../types';
 import { storageService } from '../../services/storageService';
 import { User, Calendar, CheckCircle2, AlertTriangle, Clock, Search, History } from 'lucide-react';
 
@@ -214,7 +214,9 @@ export const StudentAttendanceProfileTab: React.FC<StudentAttendanceProfileTabPr
                       return (
                         <tr key={idx} className="hover:bg-slate-50 transition-colors">
                           <td className="p-3 font-bold text-slate-900">{item.date}</td>
-                          <td className="p-3 text-center text-slate-600">Buổi sáng</td>
+                          <td className="p-3 text-center text-slate-600 font-semibold">
+                            {normalizeSession(item.session) === 'AFTERNOON' ? 'Buổi chiều' : 'Buổi sáng'}
+                          </td>
                           <td className="p-3 text-center font-bold text-slate-800">{item.className}</td>
                           <td className="p-3 text-center">
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">

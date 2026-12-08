@@ -1,5 +1,6 @@
 import { SchoolClass, AttendanceReport, SessionType, normalizeSession } from '../types';
 import { storageService } from './storageService';
+import { schoolCalendarService } from './schoolCalendarService';
 import { getTodayDateString } from '../utils/formatters';
 
 export interface TeacherSubmissionProgressItem {
@@ -23,6 +24,8 @@ export interface TeacherSubmissionProgressItem {
 export interface TeacherSubmissionSummary {
   date: string;
   session: SessionType;
+  isSessionRequired: boolean;
+  scheduleReason: string;
   totalClasses: number;
   submittedOnTimeCount: number;
   submittedLateCount: number;
@@ -43,6 +46,7 @@ class TeacherSubmissionService {
   ): TeacherSubmissionSummary {
     const normSession = normalizeSession(session);
     const settings = storageService.getSettings();
+    const sessionReq = schoolCalendarService.isSessionAttendanceRequired(date, normSession, settings);
     const defaultDeadline = normSession === 'MORNING'
       ? (settings.morningDeadlineTime || '07:20')
       : (settings.afternoonDeadlineTime || '13:45');
@@ -68,12 +72,16 @@ class TeacherSubmissionService {
       let lateByMinutes = 0;
       let revisionNumber = rep?.revisionCount || 0;
       let approvedAt = '--';
-      let status = 'Chưa báo cáo';
+      let status = sessionReq.required ? 'Chưa báo cáo' : 'Không học · Không cần báo';
       let statusColor: 'emerald' | 'amber' | 'rose' | 'slate' | 'blue' = 'slate';
 
       if (!isSubmitted) {
-        unsubmittedCount++;
-        status = 'Chưa báo cáo';
+        if (sessionReq.required) {
+          unsubmittedCount++;
+          status = 'Chưa báo cáo';
+        } else {
+          status = 'Không học · Không cần báo';
+        }
         statusColor = 'slate';
       } else if (rep) {
         submittedAt = rep.submittedAt ? rep.submittedAt.split(' ')[1] || rep.submittedAt : '--';
@@ -123,6 +131,8 @@ class TeacherSubmissionService {
     return {
       date,
       session: normSession,
+      isSessionRequired: sessionReq.required,
+      scheduleReason: sessionReq.reason,
       totalClasses: classes.length,
       submittedOnTimeCount: onTimeCount,
       submittedLateCount: lateCount,

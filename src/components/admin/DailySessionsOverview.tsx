@@ -1,9 +1,13 @@
 import React from 'react';
 import { SchoolClass, AttendanceReport, SessionType } from '../../types';
 import { SessionStatusBadge } from '../common/SessionStatusBadge';
-import { Sun, Sunset, Eye, CheckCircle2, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { schoolCalendarService } from '../../services/schoolCalendarService';
+import { storageService } from '../../services/storageService';
+import { getTodayDateString } from '../../utils/formatters';
+import { Sun, Sunset, Eye, ShieldCheck } from 'lucide-react';
 
 interface DailySessionsOverviewProps {
+  currentDate?: string;
   classes: SchoolClass[];
   morningReports: AttendanceReport[];
   afternoonReports: AttendanceReport[];
@@ -12,12 +16,16 @@ interface DailySessionsOverviewProps {
 }
 
 export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
+  currentDate,
   classes,
   morningReports,
   afternoonReports,
   onViewReport,
-  onApproveSingleReport,
 }) => {
+  const effectiveDate = currentDate || getTodayDateString();
+  const settings = storageService.getSettings();
+  const daySchedule = schoolCalendarService.getScheduledSessionsForDate(effectiveDate, settings);
+
   const morningMap = new Map<string, AttendanceReport>();
   morningReports.forEach(r => morningMap.set(r.classId, r));
 
@@ -38,7 +46,7 @@ export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
             TIẾN ĐỘ & TRẠNG THÁI BUỔI SÁNG VÀ BUỔI CHIỀU
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Mỗi buổi báo cáo độc lập. Tổng phụ trách duyệt riêng từng buổi, không duyệt gộp.
+            Sáng T2–T6 · Chiều T2–T3. Các buổi không có lịch học sẽ tự động đánh dấu Không cần báo sĩ số.
           </p>
         </div>
 
@@ -60,15 +68,29 @@ export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
               <th className="py-3 px-3">GVCN</th>
               <th className="py-3 px-3 text-center">Sĩ số</th>
               <th className="py-3 px-3 bg-amber-50/70 border-x border-amber-200/50">
-                <div className="flex items-center gap-1.5 text-amber-900">
-                  <Sun className="w-3.5 h-3.5 text-amber-600" />
-                  <span>BUỔI SÁNG</span>
+                <div className="flex items-center justify-between gap-1.5 text-amber-900">
+                  <span className="flex items-center gap-1.5">
+                    <Sun className="w-3.5 h-3.5 text-amber-600" />
+                    <span>BUỔI SÁNG</span>
+                  </span>
+                  {!daySchedule.morning.required && (
+                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-slate-200 text-slate-700 font-bold">
+                      Không học
+                    </span>
+                  )}
                 </div>
               </th>
               <th className="py-3 px-3 bg-blue-50/70 border-r border-blue-200/50">
-                <div className="flex items-center gap-1.5 text-blue-900">
-                  <Sunset className="w-3.5 h-3.5 text-blue-600" />
-                  <span>BUỔI CHIỀU</span>
+                <div className="flex items-center justify-between gap-1.5 text-blue-900">
+                  <span className="flex items-center gap-1.5">
+                    <Sunset className="w-3.5 h-3.5 text-blue-600" />
+                    <span>BUỔI CHIỀU</span>
+                  </span>
+                  {!daySchedule.afternoon.required && (
+                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-slate-200 text-slate-700 font-bold">
+                      Không học
+                    </span>
+                  )}
                 </div>
               </th>
               <th className="py-3 px-3 text-center">Lượt có mặt</th>
@@ -98,61 +120,73 @@ export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
                     <div className="font-bold">{cls.teacherName || 'Chưa phân công'}</div>
                     <div className="text-[10px] text-slate-400 font-mono">{cls.teacherPhone}</div>
                   </td>
-                  <td className="py-3 px-3 text-center font-black text-slate-900">
+                  <td className="py-3 px-3 text-center font-black text-slate-900 tabular-nums">
                     {cls.totalStudents || 0}
                   </td>
 
                   {/* CỘT BUỔI SÁNG */}
                   <td className="py-2.5 px-3 bg-amber-50/30 border-x border-amber-100">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <SessionStatusBadge status={mRep?.status} size="sm" />
-                        {mRep && (
-                          <div className="text-[10px] text-slate-600 font-medium">
-                            Có mặt: <strong className="text-emerald-700">{mRep.presentCount}</strong> | Vắng:{' '}
-                            <strong className="text-rose-700">{mRep.absentCount}</strong>
-                          </div>
-                        )}
+                    {!mRep && !daySchedule.morning.required ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                        Không học · Không cần báo
+                      </span>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <SessionStatusBadge status={mRep?.status} size="sm" />
+                          {mRep && (
+                            <div className="text-[10px] text-slate-600 font-medium tabular-nums">
+                              Có mặt: <strong className="text-emerald-700">{mRep.presentCount}</strong> | Vắng:{' '}
+                              <strong className="text-rose-700">{mRep.absentCount}</strong>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onViewReport(cls.id, 'MORNING')}
+                          className="p-1 text-slate-400 hover:text-amber-700 rounded-md hover:bg-amber-100 cursor-pointer"
+                          title="Xem báo cáo buổi sáng"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onViewReport(cls.id, 'MORNING')}
-                        className="p-1 text-slate-400 hover:text-amber-700 rounded-md hover:bg-amber-100 cursor-pointer"
-                        title="Xem báo cáo buổi sáng"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    )}
                   </td>
 
                   {/* CỘT BUỔI CHIỀU */}
                   <td className="py-2.5 px-3 bg-blue-50/30 border-r border-blue-100">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <SessionStatusBadge status={aRep?.status} size="sm" />
-                        {aRep && (
-                          <div className="text-[10px] text-slate-600 font-medium">
-                            Có mặt: <strong className="text-emerald-700">{aRep.presentCount}</strong> | Vắng:{' '}
-                            <strong className="text-rose-700">{aRep.absentCount}</strong>
-                          </div>
-                        )}
+                    {!aRep && !daySchedule.afternoon.required ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                        Không học · Không cần báo
+                      </span>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <SessionStatusBadge status={aRep?.status} size="sm" />
+                          {aRep && (
+                            <div className="text-[10px] text-slate-600 font-medium tabular-nums">
+                              Có mặt: <strong className="text-emerald-700">{aRep.presentCount}</strong> | Vắng:{' '}
+                              <strong className="text-rose-700">{aRep.absentCount}</strong>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onViewReport(cls.id, 'AFTERNOON')}
+                          className="p-1 text-slate-400 hover:text-blue-700 rounded-md hover:bg-blue-100 cursor-pointer"
+                          title="Xem báo cáo buổi chiều"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onViewReport(cls.id, 'AFTERNOON')}
-                        className="p-1 text-slate-400 hover:text-blue-700 rounded-md hover:bg-blue-100 cursor-pointer"
-                        title="Xem báo cáo buổi chiều"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    )}
                   </td>
 
                   {/* THỐNG KÊ LƯỢT CẢ NGÀY */}
-                  <td className="py-3 px-3 text-center font-bold text-emerald-800">
+                  <td className="py-3 px-3 text-center font-bold text-emerald-800 tabular-nums">
                     {totalTurnsPresent > 0 ? `${totalTurnsPresent} lượt` : '--'}
                   </td>
-                  <td className="py-3 px-3 text-center font-bold text-rose-800">
+                  <td className="py-3 px-3 text-center font-bold text-rose-800 tabular-nums">
                     {totalTurnsAbsent > 0 ? `${totalTurnsAbsent} lượt` : '0'}
                   </td>
                 </tr>

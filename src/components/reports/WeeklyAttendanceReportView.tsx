@@ -257,8 +257,8 @@ export const WeeklyAttendanceReportView: React.FC<WeeklyAttendanceReportViewProp
               THỐNG KÊ CHUYÊN CẦN TUẦN HỌC
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Từ <strong>{startDate}</strong> đến <strong>{endDate}</strong> · Số ngày học thực tế:{' '}
-              <strong className="text-slate-900">{activeData.schoolDaysCount}</strong> ngày
+              Từ <strong>{startDate}</strong> đến <strong>{endDate}</strong> · Số buổi học theo lịch ({session === 'AFTERNOON' ? 'Chiều T2–T3' : 'Sáng T2–T6'}):{' '}
+              <strong className="text-slate-900">{activeData.schoolDaysCount}</strong> buổi
               {savedSnapshot && (
                 <span className="ml-2 text-emerald-700 font-medium">
                   · Lưu gần nhất: {savedSnapshot.savedAt} ({savedSnapshot.savedBy})

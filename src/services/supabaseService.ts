@@ -9,6 +9,7 @@ import {
   User,
   SchoolSettings,
   normalizeSession,
+  normalizePeriodSession,
 } from '../types';
 
 const rawUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || 'https://mqegeosjfggffvbuclgv.supabase.co';
@@ -540,7 +541,7 @@ class SupabaseService {
             period_key: p.periodKey,
             title: p.title,
             school_year_id: p.schoolYearId || '2026-2027',
-            session: normalizeSession(p.session),
+            session: normalizePeriodSession(p.session),
             start_date: p.startDate,
             end_date: p.endDate,
             report_version: p.reportVersion || 1,
@@ -1194,7 +1195,7 @@ class SupabaseService {
         period_key: report.periodKey,
         title: report.title,
         school_year_id: report.schoolYearId || '2026-2027',
-        session: normalizeSession(report.session),
+        session: normalizePeriodSession(report.session),
         start_date: report.startDate,
         end_date: report.endDate,
         report_version: report.reportVersion || 1,

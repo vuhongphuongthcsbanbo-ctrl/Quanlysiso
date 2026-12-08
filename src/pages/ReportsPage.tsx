@@ -3,10 +3,12 @@ import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
 import { dailyReportService } from '../services/dailyReportService';
 import { periodReportService } from '../services/periodReportService';
+import { schoolCalendarService } from '../services/schoolCalendarService';
+import { sessionAttendanceRateService } from '../services/sessionAttendanceRateService';
 import { excelExportService } from '../../src/services/excelExportService';
 import { pdfExportService } from '../../src/services/pdfExportService';
 import { formatVietnameseDate, getTodayDateString } from '../utils/formatters';
-import { SavedPeriodReport, SessionType, getSessionDisplayName } from '../types';
+import { SavedPeriodReport, SessionType, PeriodSessionType, getSessionDisplayName } from '../types';
 
 // Sub-components
 import { AttendanceCharts } from '../components/reports/AttendanceCharts';
@@ -14,6 +16,7 @@ import { PrintPreviewModal } from '../components/reports/PrintPreviewModal';
 import { AbsentStudentReport } from '../components/reports/AbsentStudentReport';
 import { WeeklyAttendanceReportView } from '../components/reports/WeeklyAttendanceReportView';
 import { MonthlyAttendanceReportView } from '../components/reports/MonthlyAttendanceReportView';
+import { SessionRateLedgerView } from '../components/reports/SessionRateLedgerView';
 import { SemesterAttendanceReportView } from '../components/reports/SemesterAttendanceReportView';
 import { ClassAttendanceReportView } from '../components/reports/ClassAttendanceReportView';
 import { GradeAttendanceReportView } from '../components/reports/GradeAttendanceReportView';
@@ -57,6 +60,7 @@ export type ReportSubTab =
   | 'BY_DATE'
   | 'WEEKLY'
   | 'MONTHLY'
+  | 'SESSION_RATES'
   | 'SEMESTER'
   | 'SCHOOL_YEAR'
   | 'BY_CLASS'
@@ -95,12 +99,16 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
   const [dailySaveBanner, setDailySaveBanner] = useState<string | null>(null);
   const [jumpWeekRange, setJumpWeekRange] = useState<{ startDate: string; endDate: string } | null>(null);
   const [jumpMonth, setJumpMonth] = useState<{ year: number; month: number } | null>(null);
+  const [jumpMonthSessionMode, setJumpMonthSessionMode] = useState<PeriodSessionType>('COMBINED');
+  const [jumpLedgerMonth, setJumpLedgerMonth] = useState<{ year: number; month: number } | null>(null);
   const [jumpSemesterPeriod, setJumpSemesterPeriod] = useState<'SEMESTER_1' | 'SEMESTER_2' | 'FULL_YEAR' | null>(null);
 
   const dailyReportContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    periodReportService.reconcileAllAutoSavedReports(currentUser?.name || settings.adminName || 'Hệ thống tự động');
+    const actor = currentUser?.name || settings.adminName || 'Hệ thống tự động';
+    periodReportService.reconcileAllAutoSavedReports(actor);
+    sessionAttendanceRateService.rebuildAllSessionRatesFromHistory(actor);
     const onDataChanged = () => setRefreshTick(t => t + 1);
     window.addEventListener('thcs_banbo_reports_changed', onDataChanged);
     window.addEventListener('thcs_banbo_students_changed', onDataChanged);
@@ -119,6 +127,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
       currentUser?.name || settings.adminName || 'Hệ thống tự động'
     );
   }, [selectedDate, selectedSession]);
+
+  const dailySessionSchedule = useMemo(() => {
+    return schoolCalendarService.isSessionAttendanceRequired(selectedDate, selectedSession, settings);
+  }, [selectedDate, selectedSession, settings, refreshTick]);
 
   // Permission checks (Mục LXVI, LXVII)
   const canExportSchool =
@@ -299,12 +311,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
     setTimeout(() => setDailySaveBanner(null), 4000);
   };
 
-  // Navigation tabs list (Mục IV)
+  // Navigation tabs list
   const tabsList: Array<{ id: ReportSubTab; label: string; adminOnly?: boolean }> = [
     { id: 'TODAY', label: 'HÔM NAY' },
     { id: 'BY_DATE', label: 'THEO NGÀY' },
     { id: 'WEEKLY', label: 'THEO TUẦN' },
     { id: 'MONTHLY', label: 'THEO THÁNG' },
+    { id: 'SESSION_RATES', label: 'SỔ TỈ LỆ TỪNG BUỔI' },
     { id: 'SEMESTER', label: 'THEO HỌC KỲ' },
     { id: 'SCHOOL_YEAR', label: 'THEO NĂM HỌC' },
     { id: 'BY_CLASS', label: 'THEO LỚP' },
@@ -557,6 +570,22 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
               <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{dailySaveBanner}</span>
+              </div>
+            )}
+
+            {!dailySessionSchedule.required && (
+              <div className="bg-slate-100 border border-slate-300 text-slate-800 px-3.5 py-2.5 rounded-xl text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>
+                  {getSessionDisplayName(selectedSession)} ngày {selectedDate}: {dailySessionSchedule.reason || 'Không có lịch học – Không cần báo sĩ số.'}
+                </span>
+                {selectedSession === 'AFTERNOON' && schoolCalendarService.isSessionAttendanceRequired(selectedDate, 'MORNING', settings).required && (
+                  <button
+                    onClick={() => setSelectedSession('MORNING')}
+                    className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[11px] font-bold cursor-pointer self-start sm:self-auto"
+                  >
+                    Chuyển sang Buổi Sáng
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -972,9 +1001,33 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
           canExport={canExportSchool}
           initialYear={jumpMonth?.year}
           initialMonth={jumpMonth?.month}
+          initialSessionMode={jumpMonthSessionMode}
           onSelectStudentProfile={(stuId) => {
             setSelectedStudentForProfile(stuId);
             setActiveTab('STUDENT_PROFILE');
+          }}
+          onOpenSessionRatesLedger={(y, m) => {
+            setJumpLedgerMonth({ year: y, month: m });
+            setActiveTab('SESSION_RATES');
+          }}
+          onOpenDailyReport={(dt, sess) => {
+            setSelectedDate(dt);
+            setSelectedSession(sess);
+            setActiveTab('BY_DATE');
+          }}
+        />
+      )}
+
+      {/* TAB 4B: SỔ TỈ LỆ CHUYÊN CẦN TỪNG BUỔI */}
+      {activeTab === 'SESSION_RATES' && (
+        <SessionRateLedgerView
+          initialYear={jumpLedgerMonth?.year}
+          initialMonth={jumpLedgerMonth?.month}
+          canExport={canExportSchool}
+          onOpenDailyReport={(dt, sess) => {
+            setSelectedDate(dt);
+            setSelectedSession(sess);
+            setActiveTab('BY_DATE');
           }}
         />
       )}
@@ -1076,12 +1129,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currentDate }) => {
             setActiveTab('BY_DATE');
           }}
           onViewPeriodReport={(rep) => {
-            setSelectedSession(rep.session);
+            if (rep.session === 'MORNING' || rep.session === 'AFTERNOON') {
+              setSelectedSession(rep.session);
+            }
             if (rep.periodType === 'WEEKLY') {
               setJumpWeekRange({ startDate: rep.startDate, endDate: rep.endDate });
               setActiveTab('WEEKLY');
             } else if (rep.periodType === 'MONTHLY' && rep.year && rep.month) {
               setJumpMonth({ year: rep.year, month: rep.month });
+              setJumpMonthSessionMode(rep.session || 'COMBINED');
               setActiveTab('MONTHLY');
             } else if (rep.periodType === 'SCHOOL_YEAR') {
               setActiveTab('SCHOOL_YEAR');

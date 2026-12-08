@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { schoolCalendarService } from '../services/schoolCalendarService';
+import { schoolCalendarService, DAY_OF_WEEK_LABELS } from '../services/schoolCalendarService';
 import { storageService } from '../services/storageService';
 import { DayType, SchoolCalendarDay, SchoolSettings } from '../types';
+import { DEFAULT_SETTINGS } from '../config/constants';
 import { formatVietnameseDate } from '../utils/formatters';
 import {
   Calendar as CalendarIcon,
@@ -29,6 +30,8 @@ export const SchoolCalendarPage: React.FC = () => {
   const [newDayType, setNewDayType] = useState<DayType>('NO_SCHOOL_DAY');
   const [newTitle, setNewTitle] = useState('');
   const [newAttendanceRequired, setNewAttendanceRequired] = useState(false);
+  const [newMorningRequired, setNewMorningRequired] = useState(false);
+  const [newAfternoonRequired, setNewAfternoonRequired] = useState(false);
   const [newNote, setNewNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [deletingDate, setDeletingDate] = useState<string | null>(null);
@@ -44,21 +47,70 @@ export const SchoolCalendarPage: React.FC = () => {
     return () => window.removeEventListener('thcs_banbo_calendar_updated', handleUpdated);
   }, []);
 
-  const handleToggleSaturday = () => {
-    const updated: SchoolSettings = {
-      ...settings,
-      enableSaturday: !settings.enableSaturday,
-    };
+  const morningDays = schoolCalendarService.getMorningSchoolDaysWeekly(settings);
+  const afternoonDays = schoolCalendarService.getAfternoonSchoolDaysWeekly(settings);
+
+  const persistScheduleSettings = (updated: SchoolSettings, logDesc: string) => {
     setSettings(updated);
     storageService.saveSettings(updated);
-    storageService.addAuditLog(
-      'Quản trị viên',
-      `Thay đổi lịch học Thứ Bảy: ${!settings.enableSaturday ? 'Bật học Thứ Bảy' : 'Tắt học Thứ Bảy'}`,
-      'settings',
-      'CẬP NHẬT LỊCH HỌC'
-    );
+    storageService.addAuditLog('Quản trị viên', logDesc, 'settings', 'CẬP NHẬT LỊCH HỌC');
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 2500);
+  };
+
+  const handleToggleSessionDay = (session: 'MORNING' | 'AFTERNOON', dayNum: number) => {
+    const current = session === 'MORNING' ? [...morningDays] : [...afternoonDays];
+    const exists = current.includes(dayNum);
+    const next = exists
+      ? current.filter(d => d !== dayNum)
+      : [...current, dayNum].sort((a, b) => a - b);
+
+    const updated: SchoolSettings = {
+      ...settings,
+      ...(session === 'MORNING'
+        ? { morningSchoolDaysWeekly: next, schoolDaysWeekly: next }
+        : { afternoonSchoolDaysWeekly: next }),
+      ...(dayNum === 6 ? { enableSaturday: !exists || (session === 'MORNING' ? afternoonDays.includes(6) : morningDays.includes(6)) } : {}),
+    };
+    const label = DAY_OF_WEEK_LABELS[dayNum] || `Thứ ${dayNum + 1}`;
+    const sessLabel = session === 'MORNING' ? 'Buổi Sáng' : 'Buổi Chiều';
+    persistScheduleSettings(
+      updated,
+      `Cập nhật lịch học ${sessLabel} ${label}: ${!exists ? 'Có học' : 'Nghỉ (không cần báo sĩ số)'}`
+    );
+  };
+
+  const handleToggleSaturday = () => {
+    const nextSat = !settings.enableSaturday;
+    const nextMorning = nextSat
+      ? Array.from(new Set([...morningDays, 6])).sort((a, b) => a - b)
+      : morningDays.filter(d => d !== 6);
+    const nextAfternoon = nextSat ? afternoonDays : afternoonDays.filter(d => d !== 6);
+    const updated: SchoolSettings = {
+      ...settings,
+      enableSaturday: nextSat,
+      morningSchoolDaysWeekly: nextMorning,
+      afternoonSchoolDaysWeekly: nextAfternoon,
+    };
+    persistScheduleSettings(
+      updated,
+      `Thay đổi lịch học Thứ Bảy: ${nextSat ? 'Bật học Thứ Bảy' : 'Nghỉ Thứ Bảy'}`
+    );
+  };
+
+  const handleResetStandardSchedule = () => {
+    const updated: SchoolSettings = {
+      ...settings,
+      morningSchoolDaysWeekly: [...(DEFAULT_SETTINGS.morningSchoolDaysWeekly || [1, 2, 3, 4, 5])],
+      afternoonSchoolDaysWeekly: [...(DEFAULT_SETTINGS.afternoonSchoolDaysWeekly || [1, 2])],
+      schoolDaysWeekly: [1, 2, 3, 4, 5],
+      enableSaturday: false,
+      enableAfternoonSession: true,
+    };
+    persistScheduleSettings(
+      updated,
+      'Khôi phục lịch học chuẩn: Sáng Thứ 2–6, Chiều Thứ 2–3; nghỉ Chiều Thứ 4–6 và Thứ 7, Chủ nhật'
+    );
   };
 
   const handleAddCalendarDay = (e: React.FormEvent) => {
@@ -69,11 +121,14 @@ export const SchoolCalendarPage: React.FC = () => {
       return;
     }
 
+    const anyRequired = newAttendanceRequired || newMorningRequired || newAfternoonRequired;
     const newDay: SchoolCalendarDay = {
       date: newDate,
       dayType: newDayType,
       title: newTitle.trim(),
-      isAttendanceRequired: newAttendanceRequired,
+      isAttendanceRequired: anyRequired,
+      morningRequired: newMorningRequired,
+      afternoonRequired: newAfternoonRequired,
       note: newNote.trim() || undefined,
     };
 
@@ -81,16 +136,17 @@ export const SchoolCalendarPage: React.FC = () => {
     if (ok) {
       storageService.addAuditLog(
         'Quản trị viên',
-        `Thêm lịch đặc biệt ngày ${newDate}: "${newTitle}" (${newAttendanceRequired ? 'Có điểm danh' : 'Không điểm danh'})`,
+        `Thêm lịch đặc biệt ngày ${newDate}: "${newTitle}" (Sáng: ${newMorningRequired ? 'Có' : 'Nghỉ'}, Chiều: ${newAfternoonRequired ? 'Có' : 'Nghỉ'})`,
         'settings',
         'CẬP NHẬT LỊCH'
       );
-      // Reset form
       setNewDate('');
       setNewTitle('');
       setNewNote('');
       setNewDayType('NO_SCHOOL_DAY');
       setNewAttendanceRequired(false);
+      setNewMorningRequired(false);
+      setNewAfternoonRequired(false);
       setFormError(null);
       loadDays();
     }
@@ -142,51 +198,110 @@ export const SchoolCalendarPage: React.FC = () => {
       </div>
 
       {/* ==================================================
-          CẤU HÌNH THEO NGÀY TRONG TUẦN (Mục IV)
+          CẤU HÌNH THEO NGÀY & BUỔI HỌC TRONG TUẦN
       ================================================== */}
       <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-        <div>
-          <h3 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2">
-            <CalendarDays className="w-5 h-5 text-blue-600" />
-            <span>LỊCH HỌC CHÍNH KHÓA THEO THỨ TRONG TUẦN</span>
-          </h3>
-          <p className="text-xs text-slate-500">
-            Hệ thống tự động kích hoạt tiến trình điểm danh cho các ngày học được bật
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2">
+              <CalendarDays className="w-5 h-5 text-blue-600" />
+              <span>LỊCH HỌC CHÍNH KHÓA THEO BUỔI TRONG TUẦN</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Chuẩn nhà trường: <strong>Buổi Sáng học Thứ 2 – Thứ 6</strong>; <strong>Buổi Chiều chỉ học Thứ 2 &amp; Thứ 3</strong>. Chiều Thứ 4, 5, 6 và cả ngày Thứ 7, Chủ nhật không học, không cần báo sĩ số.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleResetStandardSchedule}
+            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            Khôi phục lịch chuẩn (Sáng T2–T6 · Chiều T2–T3)
+          </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
-          {['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu'].map((day) => (
-            <div
-              key={day}
-              className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center"
-            >
-              <div className="text-xs font-bold text-emerald-950">{day}</div>
-              <div className="text-[10px] text-emerald-700 font-semibold mt-1">Học chính khóa</div>
-            </div>
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+          {[
+            { num: 1, label: 'Thứ Hai' },
+            { num: 2, label: 'Thứ Ba' },
+            { num: 3, label: 'Thứ Tư' },
+            { num: 4, label: 'Thứ Năm' },
+            { num: 5, label: 'Thứ Sáu' },
+            { num: 6, label: 'Thứ Bảy' },
+            { num: 0, label: 'Chủ nhật' },
+          ].map((day) => {
+            const isWeekend = day.num === 0 || (day.num === 6 && !settings.enableSaturday);
+            const hasMorning = day.num !== 0 && (day.num !== 6 || settings.enableSaturday) && morningDays.includes(day.num);
+            const hasAfternoon = day.num !== 0 && (day.num !== 6 || settings.enableSaturday) && afternoonDays.includes(day.num);
 
-          {/* Thứ Bảy có toggle */}
-          <div
-            className={`p-3 border rounded-xl text-center transition-all ${
-              settings.enableSaturday
-                ? 'bg-emerald-50 border-emerald-300'
-                : 'bg-slate-50 border-slate-200'
-            }`}
-          >
-            <div className="text-xs font-bold text-slate-900">Thứ Bảy</div>
-            <button
-              type="button"
-              onClick={handleToggleSaturday}
-              className={`mt-1.5 px-2.5 py-1 text-[11px] font-bold rounded-lg cursor-pointer transition-colors ${
-                settings.enableSaturday
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-              }`}
-            >
-              {settings.enableSaturday ? 'Đang bật có học' : 'Nghỉ (Mặc định)'}
-            </button>
-          </div>
+            return (
+              <div
+                key={day.num}
+                className={`p-3 border rounded-xl space-y-2 transition-all ${
+                  hasMorning || hasAfternoon
+                    ? 'bg-slate-50/80 border-slate-200'
+                    : 'bg-slate-100/80 border-slate-200/80'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-900">{day.label}</span>
+                  {day.num === 6 && (
+                    <button
+                      type="button"
+                      onClick={handleToggleSaturday}
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded cursor-pointer ${
+                        settings.enableSaturday
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                      }`}
+                    >
+                      {settings.enableSaturday ? 'Bật T7' : 'Nghỉ'}
+                    </button>
+                  )}
+                </div>
+
+                {day.num === 0 ? (
+                  <div className="text-[11px] font-semibold text-slate-500 bg-white border border-slate-200 rounded-lg p-2 text-center">
+                    Nghỉ cuối tuần
+                    <div className="text-[10px] font-normal text-slate-400">Không báo sĩ số</div>
+                  </div>
+                ) : isWeekend ? (
+                  <div className="text-[11px] font-semibold text-slate-500 bg-white border border-slate-200 rounded-lg p-2 text-center">
+                    Cả ngày nghỉ
+                    <div className="text-[10px] font-normal text-slate-400">Không báo sĩ số</div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSessionDay('MORNING', day.num)}
+                      className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between cursor-pointer transition-colors ${
+                        hasMorning
+                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>Sáng</span>
+                      <span>{hasMorning ? 'Có học' : 'Nghỉ'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSessionDay('AFTERNOON', day.num)}
+                      className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between cursor-pointer transition-colors ${
+                        hasAfternoon
+                          ? 'bg-indigo-100 text-indigo-900 border border-indigo-300'
+                          : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>Chiều</span>
+                      <span>{hasAfternoon ? 'Có học' : 'Không học'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -220,13 +335,17 @@ export const SchoolCalendarPage: React.FC = () => {
             <label className="block text-xs font-bold text-slate-700 mb-1">Loại ngày:</label>
             <select
               value={newDayType}
-              onChange={(e) => {
+                onChange={(e) => {
                 const val = e.target.value as DayType;
                 setNewDayType(val);
                 if (val === 'HOLIDAY' || val === 'NO_SCHOOL_DAY') {
                   setNewAttendanceRequired(false);
+                  setNewMorningRequired(false);
+                  setNewAfternoonRequired(false);
                 } else if (val === 'SPECIAL_SCHOOL_DAY' || val === 'SCHOOL_DAY') {
                   setNewAttendanceRequired(true);
+                  setNewMorningRequired(true);
+                  setNewAfternoonRequired(false);
                 }
               }}
               className="w-full text-xs p-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden font-semibold"
@@ -260,15 +379,33 @@ export const SchoolCalendarPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="sm:col-span-12 flex items-center gap-4 pt-1">
+          <div className="sm:col-span-12 flex flex-wrap items-center gap-4 pt-1">
             <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
               <input
                 type="checkbox"
-                checked={newAttendanceRequired}
-                onChange={(e) => setNewAttendanceRequired(e.target.checked)}
-                className="w-4 h-4 text-blue-600 rounded cursor-pointer"
+                checked={newMorningRequired}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setNewMorningRequired(checked);
+                  setNewAttendanceRequired(checked || newAfternoonRequired);
+                }}
+                className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
               />
-              <span>Yêu cầu báo cáo sĩ số trong ngày này (isAttendanceRequired = true)</span>
+              <span>Điểm danh Buổi Sáng</span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+              <input
+                type="checkbox"
+                checked={newAfternoonRequired}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setNewAfternoonRequired(checked);
+                  setNewAttendanceRequired(newMorningRequired || checked);
+                }}
+                className="w-4 h-4 text-indigo-600 rounded cursor-pointer"
+              />
+              <span>Điểm danh Buổi Chiều</span>
             </label>
           </div>
 
@@ -325,17 +462,22 @@ export const SchoolCalendarPage: React.FC = () => {
                     </span>
                   </td>
                   <td className="p-3">
-                    {day.isAttendanceRequired ? (
-                      <span className="text-emerald-700 font-bold flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Có</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        (day.morningRequired ?? day.isAttendanceRequired)
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        Sáng: {(day.morningRequired ?? day.isAttendanceRequired) ? 'Có' : 'Nghỉ'}
                       </span>
-                    ) : (
-                      <span className="text-rose-600 font-bold flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
-                        <span>Không</span>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        day.afternoonRequired === true
+                          ? 'bg-indigo-100 text-indigo-800'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        Chiều: {day.afternoonRequired === true ? 'Có' : 'Nghỉ'}
                       </span>
-                    )}
+                    </div>
                   </td>
                   <td className="p-3 text-slate-500">{day.note || '-'}</td>
                   <td className="p-3 text-right">

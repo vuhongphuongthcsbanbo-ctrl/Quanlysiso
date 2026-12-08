@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
+import { schoolCalendarService } from '../services/schoolCalendarService';
 import { INITIAL_CLASSES } from '../data/initialSeedData';
 import { calculateAttendanceSummary, AttendanceSummaryCalculation } from '../services/reportCalculationService';
 import { draftService } from '../services/draftService';
@@ -52,6 +53,7 @@ import {
   Filter,
   Info,
   Calendar,
+  CalendarOff,
   Building2,
   ShieldAlert,
 } from 'lucide-react';
@@ -162,6 +164,12 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
   }, [activeSessionMode]);
 
   const reportDate = currentDate;
+
+  const daySchedule = useMemo(
+    () => schoolCalendarService.getScheduledSessionsForDate(reportDate, settings),
+    [reportDate, settings]
+  );
+  const currentSessionReq = selectedSession === 'AFTERNOON' ? daySchedule.afternoon : daySchedule.morning;
 
   const currentClass = useMemo(() => {
     if (!selectedClassId) return null;
@@ -678,6 +686,8 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         }}
         morningReport={storageService.getReportByDateAndClass(reportDate, currentClass.id, 'MORNING') || null}
         afternoonReport={storageService.getReportByDateAndClass(reportDate, currentClass.id, 'AFTERNOON') || null}
+        morningRequired={daySchedule.morning.required}
+        afternoonRequired={daySchedule.afternoon.required}
       />
 
       {/* 3. LỰA CHỌN TỔNG QUAN CẢ NGÀY */}
@@ -696,8 +706,43 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         </div>
       )}
 
+      {/* TRƯỜNG HỢP BUỔI HỌC KHÔNG CÓ LỊCH HỌC & CHƯA CÓ BÁO CÁO -> KHÔNG CẦN BÁO SĨ SỐ */}
+      {activeSessionMode !== 'FULL_DAY' && !currentSessionReq.required && !existingReport && (
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 text-center space-y-3 animate-in fade-in">
+          <div className="w-12 h-12 rounded-2xl bg-slate-200 text-slate-600 flex items-center justify-center mx-auto">
+            <CalendarOff className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-black text-slate-900 uppercase">
+              KHÔNG CÓ LỊCH HỌC – KHÔNG CẦN BÁO SĨ SỐ
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+              {currentSessionReq.reason}. Theo lịch nhà trường, buổi sáng học Thứ 2 – Thứ 6, buổi chiều chỉ học Thứ 2 và Thứ 3.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {daySchedule.morning.required && selectedSession === 'AFTERNOON' && (
+              <button
+                type="button"
+                onClick={() => setActiveSessionMode('MORNING')}
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Chuyển sang Buổi Sáng
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveSessionMode('FULL_DAY')}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+            >
+              Xem Tổng quan cả ngày
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1 & 2. LỰA CHỌN BUỔI SÁNG HOẶC BUỔI CHIỀU (QUY TRÌNH BÁO CÁO ĐIỂM DANH) */}
-      {activeSessionMode !== 'FULL_DAY' && (
+      {activeSessionMode !== 'FULL_DAY' && (currentSessionReq.required || Boolean(existingReport)) && (
         <>
           {/* Thông báo nếu Tổng phụ trách yêu cầu chỉnh sửa (Mục XXXIII) */}
           {existingReport?.revisionReason && (existingReport.status === 'REVISION_REQUIRED' || (existingReport.status as string) === 'needs_revision') && (

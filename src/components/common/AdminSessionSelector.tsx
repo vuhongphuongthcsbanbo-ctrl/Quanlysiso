@@ -10,6 +10,8 @@ interface AdminSessionSelectorProps {
   morningTotal: number;
   afternoonSubmitted: number;
   afternoonTotal: number;
+  morningRequired?: boolean;
+  afternoonRequired?: boolean;
 }
 
 export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
@@ -19,6 +21,8 @@ export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
   morningTotal,
   afternoonSubmitted,
   afternoonTotal,
+  morningRequired = true,
+  afternoonRequired = true,
 }) => {
   return (
     <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200">
@@ -29,6 +33,8 @@ export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
         className={`flex-1 sm:flex-initial flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm transition-all cursor-pointer select-none ${
           currentView === 'MORNING'
             ? 'bg-amber-500 text-white shadow-md ring-2 ring-amber-400/40'
+            : !morningRequired
+            ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/70'
             : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/70'
         }`}
       >
@@ -36,10 +42,14 @@ export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
         <span>BUỔI SÁNG</span>
         <span
           className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold ${
-            currentView === 'MORNING' ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-800'
+            currentView === 'MORNING'
+              ? 'bg-amber-600 text-white'
+              : !morningRequired && morningSubmitted === 0
+              ? 'bg-slate-200 text-slate-600 font-sans'
+              : 'bg-slate-200 text-slate-800'
           }`}
         >
-          {morningSubmitted}/{morningTotal}
+          {!morningRequired && morningSubmitted === 0 ? 'Không học' : `${morningSubmitted}/${morningTotal}`}
         </span>
       </button>
 
@@ -50,6 +60,8 @@ export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
         className={`flex-1 sm:flex-initial flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm transition-all cursor-pointer select-none ${
           currentView === 'AFTERNOON'
             ? 'bg-blue-600 text-white shadow-md ring-2 ring-blue-400/40'
+            : !afternoonRequired
+            ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/70'
             : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/70'
         }`}
       >
@@ -57,10 +69,14 @@ export const AdminSessionSelector: React.FC<AdminSessionSelectorProps> = ({
         <span>BUỔI CHIỀU</span>
         <span
           className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold ${
-            currentView === 'AFTERNOON' ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-800'
+            currentView === 'AFTERNOON'
+              ? 'bg-blue-700 text-white'
+              : !afternoonRequired && afternoonSubmitted === 0
+              ? 'bg-slate-200 text-slate-600 font-sans'
+              : 'bg-slate-200 text-slate-800'
           }`}
         >
-          {afternoonSubmitted}/{afternoonTotal}
+          {!afternoonRequired && afternoonSubmitted === 0 ? 'Không học' : `${afternoonSubmitted}/${afternoonTotal}`}
         </span>
       </button>
 
