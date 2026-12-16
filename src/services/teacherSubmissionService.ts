@@ -2,6 +2,7 @@ import { SchoolClass, AttendanceReport, SessionType, normalizeSession } from '..
 import { storageService } from './storageService';
 import { schoolCalendarService } from './schoolCalendarService';
 import { getTodayDateString } from '../utils/formatters';
+import { normalizeClassKey } from '../utils/vietnamTime';
 
 export interface TeacherSubmissionProgressItem {
   stt: number;
@@ -54,7 +55,7 @@ class TeacherSubmissionService {
     const classes = storageService.getClasses().filter(c => c.isActive);
     const reports = storageService.getReportsByDate(date, normSession);
     const reportMap = new Map<string, AttendanceReport>();
-    reports.forEach(r => reportMap.set(r.classId, r));
+    reports.forEach(r => reportMap.set(normalizeClassKey(r.classId || r.className), r));
 
     let onTimeCount = 0;
     let lateCount = 0;
@@ -63,7 +64,7 @@ class TeacherSubmissionService {
     let approvedCount = 0;
 
     const items: TeacherSubmissionProgressItem[] = classes.map((cls, idx) => {
-      const rep = reportMap.get(cls.id);
+      const rep = reportMap.get(normalizeClassKey(cls.id || cls.name));
       const isSubmitted = !!rep && rep.status !== 'NOT_SUBMITTED' && (rep.status as string) !== 'not_reported';
       const deadline = rep?.deadlineAt ? rep.deadlineAt.split(' ')[1] || defaultDeadline : defaultDeadline;
 

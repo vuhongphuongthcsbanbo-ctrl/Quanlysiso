@@ -10,6 +10,7 @@ import {
   parseTimeStringToMinutes,
   calculateLateMinutes,
   calculateRemainingMinutes,
+  normalizeClassKey,
 } from '../utils/vietnamTime';
 import { storageService } from './storageService';
 import { schoolCalendarService } from './schoolCalendarService';
@@ -83,7 +84,17 @@ class AttendanceDeadlineService {
     const r2Min = parseTimeStringToMinutes(reminder2Time);
     const deadlineMin = parseTimeStringToMinutes(deadlineTime);
 
-    const reportStatus: ReportStatus = rep?.status || 'NOT_SUBMITTED';
+    const rawStatus = String(rep?.status || 'NOT_SUBMITTED');
+    const reportStatus: ReportStatus =
+      rawStatus === 'submitted'
+        ? 'PENDING_APPROVAL'
+        : rawStatus === 'needs_revision'
+        ? 'REVISION_REQUIRED'
+        : rawStatus === 'locked'
+        ? 'LOCKED'
+        : rawStatus === 'not_reported'
+        ? 'NOT_SUBMITTED'
+        : (rep?.status || 'NOT_SUBMITTED');
 
     // 1. Nếu đã duyệt (APPROVED)
     if (reportStatus === 'APPROVED') {
@@ -289,7 +300,7 @@ class AttendanceDeadlineService {
     const classes = storageService.getClasses().filter((c) => c.isActive);
     const reports = storageService.getReportsByDate(date, session);
     const reportMap = new Map<string, AttendanceReport>();
-    reports.forEach((r) => reportMap.set(r.classId, r));
+    reports.forEach((r) => reportMap.set(normalizeClassKey(r.classId || r.className), r));
 
     let submittedCount = 0;
     let approvedCount = 0;
@@ -298,7 +309,7 @@ class AttendanceDeadlineService {
     let pendingCount = 0;
 
     classes.forEach((c) => {
-      const rep = reportMap.get(c.id);
+      const rep = reportMap.get(normalizeClassKey(c.id || c.name));
       const evalRes = this.evaluateClassDeadline(c.id, date, session, rep, s, currentTime);
 
       if (evalRes.reportStatus === 'APPROVED' || evalRes.reportStatus === 'LOCKED') {
@@ -457,7 +468,9 @@ class AttendanceDeadlineService {
     }[] = [];
 
     classes.forEach((cls) => {
-      const rep = reports.find((r) => r.classId === cls.id);
+      const rep = reports.find(
+        (r) => normalizeClassKey(r.classId || r.className) === normalizeClassKey(cls.id || cls.name)
+      );
       if (!rep || !rep.submittedAt) {
         notSubmittedYet++;
         classDetails.push({

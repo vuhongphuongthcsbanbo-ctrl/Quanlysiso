@@ -1,12 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import {
+  DEFAULT_SETTINGS,
   INITIAL_USERS,
   INITIAL_CLASSES,
   INITIAL_STUDENTS,
   generateInitialReports,
   INITIAL_AUDIT_LOGS,
-} from '../src/data/initialSeedData';
-import { DEFAULT_SETTINGS } from '../src/config/constants';
+} from '../src/config/constants';
 
 const url = 'https://mqegeosjfggffvbuclgv.supabase.co';
 const key = 'sb_publishable_xNZJ80X6ypukLS1tI-uZQQ_Zzq8Qnme';

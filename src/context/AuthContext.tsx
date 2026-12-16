@@ -3,7 +3,7 @@ import { User, UserRole, UserPermissions } from '../types';
 import { storageService } from '../services/storageService';
 import { permissionService } from '../services/permissionService';
 import { supabase } from '../services/supabaseService';
-import { INITIAL_CLASSES } from '../data/initialSeedData';
+import { INITIAL_CLASSES } from '../config/constants';
 
 export interface RegisterData {
   username: string;
@@ -381,9 +381,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!currentUser) return false;
     if (isAdmin) return true;
     if (isTeacher && classId) {
-      const cleanTarget = classId.trim().toUpperCase();
-      const cleanUserClass = (currentUser.assignedClassName || currentUser.assignedClassId || '').toUpperCase();
-      if (cleanUserClass && (cleanUserClass === cleanTarget || `CLS_${cleanTarget.toLowerCase()}` === currentUser.assignedClassId)) {
+      const cleanTarget = classId.trim().toLowerCase().replace(/^cls_/, '');
+      const cleanUserClass = (currentUser.assignedClassName || currentUser.assignedClassId || '').trim().toLowerCase().replace(/^cls_/, '');
+      if (cleanUserClass && cleanUserClass === cleanTarget) {
         return true;
       }
       // Kiểm tra thay thế tạm thời
@@ -391,7 +391,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const today = new Date().toISOString().split('T')[0];
         return currentUser.temporaryAssignments.some(
           ta =>
-            (ta.className.toUpperCase() === cleanTarget || ta.classId === classId) &&
+            (ta.className.trim().toLowerCase().replace(/^cls_/, '') === cleanTarget ||
+              ta.classId.trim().toLowerCase().replace(/^cls_/, '') === cleanTarget) &&
             today >= ta.temporaryFrom &&
             today <= ta.temporaryUntil
         );

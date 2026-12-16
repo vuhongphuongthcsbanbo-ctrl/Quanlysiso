@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { storageService } from './storageService';
 import { getTodayDateString } from '../utils/formatters';
+import { normalizeClassKey } from '../utils/vietnamTime';
 
 export interface SchoolDashboardStats {
   totalClasses: number;
@@ -96,17 +97,17 @@ class AttendanceService {
     session: SessionType = 'MORNING'
   ): SchoolDashboardStats {
     const classes = storageService.getClasses().filter(c => c.isActive);
-    const students = storageService.getStudents().filter(s => s.status === 'active');
+    const students = storageService.getStudents().filter(s => s.status === 'active' || !s.status);
     const norm = normalizeSession(session);
     const reports = storageService.getReportsByDate(date, norm);
 
     const totalClasses = classes.length;
     const totalStudentsRoster = students.length;
     const boardingTotalRoster = students.filter(s => s.boardingType === 'BOARDING').length;
-    const nonBoardingTotalRoster = students.filter(s => s.boardingType === 'NON_BOARDING').length;
+    const nonBoardingTotalRoster = students.filter(s => s.boardingType !== 'BOARDING').length;
 
     const reportByClassId = new Map<string, AttendanceReport>();
-    reports.forEach(r => reportByClassId.set(r.classId, r));
+    reports.forEach(r => reportByClassId.set(normalizeClassKey(r.classId || r.className), r));
 
     let submittedClassesCount = 0;
     let approvedClassesCount = 0;
@@ -137,7 +138,7 @@ class AttendanceService {
     const approvedClasses: SchoolClass[] = [];
 
     for (const cls of classes) {
-      const rep = reportByClassId.get(cls.id);
+      const rep = reportByClassId.get(normalizeClassKey(cls.id || cls.name));
       if (!rep || rep.status === 'NOT_SUBMITTED' || (rep.status as string) === 'not_reported') {
         unsubmittedClassesCount++;
         unsubmittedClasses.push(cls);
@@ -221,7 +222,7 @@ class AttendanceService {
     total: GradeSummary;
   } {
     const classes = storageService.getClasses().filter(c => c.isActive);
-    const students = storageService.getStudents().filter(s => s.status === 'active');
+    const students = storageService.getStudents().filter(s => s.status === 'active' || !s.status);
     const norm = normalizeSession(session);
     const reports = storageService.getReportsByDate(date, norm);
 
@@ -248,7 +249,7 @@ class AttendanceService {
 
       const gTotalStudentsRoster = gradeStudents.length;
       const gBoardingTotal = gradeStudents.filter(s => s.boardingType === 'BOARDING').length;
-      const gNonBoardingTotal = gradeStudents.filter(s => s.boardingType === 'NON_BOARDING').length;
+      const gNonBoardingTotal = gradeStudents.filter(s => s.boardingType !== 'BOARDING').length;
 
       let gConfirmed = 0;
       let gPresent = 0;
@@ -261,7 +262,9 @@ class AttendanceService {
       let gSubmitted = 0;
 
       for (const cls of gradeClasses) {
-        const rep = gradeReports.find(r => r.classId === cls.id);
+        const clsKey = normalizeClassKey(cls.id || cls.name);
+        const rep = gradeReports.find(r => normalizeClassKey(r.classId || r.className) === clsKey) ||
+                    reports.find(r => normalizeClassKey(r.classId || r.className) === clsKey);
         if (rep) {
           if (rep.status !== 'NOT_SUBMITTED' && (rep.status as string) !== 'not_reported') {
             gSubmitted++;

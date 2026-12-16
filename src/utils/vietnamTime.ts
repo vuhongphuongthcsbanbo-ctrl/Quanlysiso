@@ -116,3 +116,37 @@ export function calculateRemainingMinutes(targetTime: string, currentTime?: stri
   }
   return 0;
 }
+
+/**
+ * Chuẩn hóa khóa lớp (ví dụ: 'cls_6a1' hoặc '6A1' -> '6a1')
+ */
+export function normalizeClassKey(classIdOrName?: string): string {
+  if (!classIdOrName) return '';
+  return String(classIdOrName).trim().toLowerCase().replace(/^cls_/, '');
+}
+
+/**
+ * Phân tích chuỗi thời gian báo cáo (hỗ trợ cả ISO UTC và 'YYYY-MM-DD HH:mm(:ss)' theo giờ Việt Nam UTC+7)
+ */
+export function parseReportTimestamp(ts?: string | null): number {
+  if (!ts) return 0;
+  const trimmed = String(ts).trim();
+  if (!trimmed) return 0;
+
+  // ISO có múi giờ (Z hoặc +HH:MM / -HH:MM)
+  if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
+  // Định dạng 'YYYY-MM-DD HH:mm' hoặc 'YYYY-MM-DD HH:mm:ss' hoặc 'YYYY-MM-DDTHH:mm(:ss)' không kèm múi giờ -> coi là +07:00
+  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?(?:\.\d+)?$/);
+  if (m) {
+    const iso = `${m[1]}T${m[2]}:${m[3] || '00'}+07:00`;
+    const parsed = Date.parse(iso);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
+  const fallback = Date.parse(trimmed);
+  return Number.isNaN(fallback) ? 0 : fallback;
+}

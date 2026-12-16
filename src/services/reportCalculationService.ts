@@ -39,7 +39,7 @@ export function calculateAttendanceSummary(
   const totalStudents = activeStudents.length;
 
   const boardingStudents = activeStudents.filter(s => s.boardingType === 'BOARDING');
-  const nonBoardingStudents = activeStudents.filter(s => s.boardingType === 'NON_BOARDING');
+  const nonBoardingStudents = activeStudents.filter(s => s.boardingType !== 'BOARDING');
 
   const boardingTotal = boardingStudents.length;
   const nonBoardingTotal = nonBoardingStudents.length;

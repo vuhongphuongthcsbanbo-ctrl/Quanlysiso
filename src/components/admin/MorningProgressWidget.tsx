@@ -8,7 +8,7 @@ import {
 import { attendanceDeadlineService, ClassDeadlineEvaluation } from '../../services/attendanceDeadlineService';
 import { schoolCalendarService } from '../../services/schoolCalendarService';
 import { ManualReminderDialog } from './ManualReminderDialog';
-import { getVietnamTimeString } from '../../utils/vietnamTime';
+import { getVietnamTimeString, normalizeClassKey } from '../../utils/vietnamTime';
 import {
   AlertTriangle,
   Clock,
@@ -47,7 +47,7 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
   const sessionReq = schoolCalendarService.isSessionAttendanceRequired(currentDate, session, settings);
 
   const reportMap = new Map<string, AttendanceReport>();
-  reports.forEach((r) => reportMap.set(r.classId, r));
+  reports.forEach((r) => reportMap.set(normalizeClassKey(r.classId || r.className), r));
 
   const currentTime = getVietnamTimeString();
 
@@ -57,7 +57,7 @@ export const MorningProgressWidget: React.FC<MorningProgressWidgetProps> = ({
     report: AttendanceReport | null;
     eval: ClassDeadlineEvaluation;
   }[] = classes.map((cls) => {
-    const rep = reportMap.get(cls.id) || null;
+    const rep = reportMap.get(normalizeClassKey(cls.id || cls.name)) || null;
     const ev = attendanceDeadlineService.evaluateClassDeadline(
       cls.id,
       currentDate,

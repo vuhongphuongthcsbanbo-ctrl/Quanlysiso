@@ -2,8 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
 import { schoolCalendarService } from '../services/schoolCalendarService';
-import { INITIAL_CLASSES } from '../data/initialSeedData';
+import { INITIAL_CLASSES } from '../config/constants';
 import { formatFullVietnameseDate, getTodayDateString } from '../utils/formatters';
+import { getVietnamNow } from '../utils/vietnamTime';
 import { PageId } from '../components/common/Sidebar';
 import { AttendanceReport, SessionType } from '../types';
 import { MorningAttendanceCard } from '../components/teacher/MorningAttendanceCard';
@@ -83,10 +84,6 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
       (currentUser.phone && c.teacherPhone && c.teacherPhone === currentUser.phone)
     );
     if (matchedClass) {
-      currentUser.assignedClassId = matchedClass.id;
-      currentUser.assignedClassName = matchedClass.name;
-      storageService.saveUser(currentUser);
-      storageService.setCurrentUser(currentUser);
       return matchedClass;
     }
 
@@ -103,10 +100,6 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
         if (tch && (tch.assignedClassId || tch.assignedClassName)) {
           const cls = storageService.getClassById(tch.assignedClassId || tch.assignedClassName);
           if (cls) {
-            currentUser.assignedClassId = cls.id;
-            currentUser.assignedClassName = cls.name;
-            storageService.saveUser(currentUser);
-            storageService.setCurrentUser(currentUser);
             return cls;
           }
         }
@@ -124,15 +117,28 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
       (currentUser.assignedClassName && ic.name.toUpperCase() === currentUser.assignedClassName.toUpperCase())
     );
     if (defaultCls) {
-      currentUser.assignedClassId = defaultCls.id;
-      currentUser.assignedClassName = defaultCls.name;
-      storageService.saveUser(currentUser);
-      storageService.setCurrentUser(currentUser);
       return defaultCls;
     }
 
     return null;
   }, [currentUser, refreshTick]);
+
+  useEffect(() => {
+    if (
+      currentUser &&
+      assignedClass &&
+      (currentUser.assignedClassId !== assignedClass.id ||
+        currentUser.assignedClassName !== assignedClass.name)
+    ) {
+      const updatedUser = {
+        ...currentUser,
+        assignedClassId: assignedClass.id,
+        assignedClassName: assignedClass.name,
+      };
+      storageService.saveUser(updatedUser);
+      storageService.setCurrentUser(updatedUser);
+    }
+  }, [currentUser, assignedClass]);
 
   // If teacher is not assigned to any class (Mục II)
   if (!assignedClass) {
@@ -152,20 +158,20 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
   // Load real students in class
   const students = useMemo(() => {
     return storageService.getStudentsByClass(assignedClass.id).filter(s => s.status === 'active' || !s.status);
-  }, [assignedClass.id]);
+  }, [assignedClass.id, refreshTick]);
 
   const totalStudents = students.length;
   const boardingTotal = students.filter(s => s.boardingType === 'BOARDING').length;
-  const nonBoardingTotal = students.filter(s => s.boardingType === 'NON_BOARDING').length;
+  const nonBoardingTotal = students.filter(s => s.boardingType !== 'BOARDING').length;
 
   // Check today's reports separately for Morning and Afternoon (Mục I, II, III, IV)
   const morningReport = useMemo(() => {
     return storageService.getReportByDateAndClass(currentDate, assignedClass.id, 'MORNING') || null;
-  }, [currentDate, assignedClass.id]);
+  }, [currentDate, assignedClass.id, refreshTick]);
 
   const afternoonReport = useMemo(() => {
     return storageService.getReportByDateAndClass(currentDate, assignedClass.id, 'AFTERNOON') || null;
-  }, [currentDate, assignedClass.id]);
+  }, [currentDate, assignedClass.id, refreshTick]);
 
   const settings = storageService.getSettings();
   const scheduled = useMemo(
@@ -174,7 +180,7 @@ export const TeacherHomePage: React.FC<TeacherHomePageProps> = ({
   );
 
   // Gợi ý thông minh theo thời gian & lịch học từng buổi
-  const currentHour = new Date().getHours();
+  const currentHour = getVietnamNow().getHours();
   const recommendedSession: 'MORNING' | 'AFTERNOON' =
     currentHour >= 12 && scheduled.afternoon.required ? 'AFTERNOON' : 'MORNING';
 

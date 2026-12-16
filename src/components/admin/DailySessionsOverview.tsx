@@ -4,6 +4,7 @@ import { SessionStatusBadge } from '../common/SessionStatusBadge';
 import { schoolCalendarService } from '../../services/schoolCalendarService';
 import { storageService } from '../../services/storageService';
 import { getTodayDateString } from '../../utils/formatters';
+import { normalizeClassKey } from '../../utils/vietnamTime';
 import { Sun, Sunset, Eye, ShieldCheck } from 'lucide-react';
 
 interface DailySessionsOverviewProps {
@@ -27,10 +28,10 @@ export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
   const daySchedule = schoolCalendarService.getScheduledSessionsForDate(effectiveDate, settings);
 
   const morningMap = new Map<string, AttendanceReport>();
-  morningReports.forEach(r => morningMap.set(r.classId, r));
+  morningReports.forEach(r => morningMap.set(normalizeClassKey(r.classId || r.className), r));
 
   const afternoonMap = new Map<string, AttendanceReport>();
-  afternoonReports.forEach(r => afternoonMap.set(r.classId, r));
+  afternoonReports.forEach(r => afternoonMap.set(normalizeClassKey(r.classId || r.className), r));
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden space-y-0">
@@ -99,8 +100,9 @@ export const DailySessionsOverview: React.FC<DailySessionsOverviewProps> = ({
           </thead>
           <tbody className="divide-y divide-slate-100">
             {classes.map((cls, idx) => {
-              const mRep = morningMap.get(cls.id);
-              const aRep = afternoonMap.get(cls.id);
+              const clsKey = normalizeClassKey(cls.id || cls.name);
+              const mRep = morningMap.get(clsKey);
+              const aRep = afternoonMap.get(clsKey);
 
               // Calculate session student turns (lượt học: sáng + chiều)
               const mPresent = mRep && (mRep.status === 'APPROVED' || mRep.status === 'LOCKED') ? mRep.presentCount : 0;

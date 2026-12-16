@@ -6,6 +6,7 @@ import { dailyReportService } from '../services/dailyReportService';
 import { schoolCalendarService } from '../services/schoolCalendarService';
 import { exportService } from '../services/exportService';
 import { formatFullVietnameseDate, getTodayDateString } from '../utils/formatters';
+import { getVietnamNow, normalizeClassKey } from '../utils/vietnamTime';
 import { PageId } from '../components/common/Sidebar';
 import { REPORT_STATUS_LABELS } from '../config/constants';
 import { AttendanceReport, SchoolClass, SessionType, normalizeSession, getSessionDisplayName } from '../types';
@@ -63,13 +64,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   // Clock state (Mục 3: Có đồng hồ nhỏ hiển thị giờ hiện tại)
   const [currentTime, setCurrentTime] = useState<string>(() => {
     const d = new Date();
-    return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return d.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   });
 
   useEffect(() => {
     const timer = setInterval(() => {
       const d = new Date();
-      setCurrentTime(d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setCurrentTime(d.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     }, 1000);
     return () => clearInterval(timer);
   }, []);
@@ -99,7 +100,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   );
 
   // Smart default session based on current time & school schedule (Mục LV, XIX)
-  const currentHour = new Date().getHours();
+  const currentHour = getVietnamNow().getHours();
   const [adminView, setAdminView] = useState<AdminDashboardSessionView>(() =>
     currentHour >= 12 && daySchedule.afternoon.required ? 'AFTERNOON' : 'MORNING'
   );
@@ -132,6 +133,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false);
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isActionSubmitting, setIsActionSubmitting] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'warning'; message: string } | null>(null);
 
   // Info modal for unsubmitted class
   const [infoClassId, setInfoClassId] = useState<string | null>(null);
@@ -180,11 +183,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const reportMap = useMemo(() => {
     const map = new Map<string, AttendanceReport>();
-    reports.forEach(r => map.set(r.classId, r));
+    reports.forEach(r => {
+      const key = normalizeClassKey(r.classId || r.className);
+      if (key) map.set(key, r);
+    });
     return map;
   }, [reports]);
 
-  // Selected report for review
+  const getReportForClass = (cls: SchoolClass) => {
+    return reportMap.get(normalizeClassKey(cls.id)) || reportMap.get(normalizeClassKey(cls.name));
+  };
+
   // Selected report for review (lấy chính xác theo classId và session)
   const selectedReport = useMemo(() => {
     if (!viewingReportClassId) return null;
@@ -193,77 +202,127 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const selectedClass = useMemo(() => {
     if (!viewingReportClassId) return null;
-    return classes.find(c => c.id === viewingReportClassId) || null;
+    const targetKey = normalizeClassKey(viewingReportClassId);
+    return classes.find(c => normalizeClassKey(c.id) === targetKey || normalizeClassKey(c.name) === targetKey) || null;
   }, [viewingReportClassId, classes]);
 
   const viewingInfoClass = useMemo(() => {
     if (!infoClassId) return null;
-    return classes.find(c => c.id === infoClassId) || null;
+    const targetKey = normalizeClassKey(infoClassId);
+    return classes.find(c => normalizeClassKey(c.id) === targetKey || normalizeClassKey(c.name) === targetKey) || null;
   }, [infoClassId, classes]);
 
   // Single approval action (Mục 16)
-  const handleExecuteSingleApprove = () => {
-    if (!selectedReport || !selectedClass) return;
-    storageService.approveReport(selectedReport.id, currentUser?.name || 'Phạm Ngọc Thúy');
-    setIsConfirmApproveModalOpen(false);
-    setViewingReportClassId(null);
+  const handleExecuteSingleApprove = async () => {
+    if (!selectedReport || !selectedClass || isActionSubmitting) return;
+    setIsActionSubmitting(true);
+    try {
+      const res = await storageService.approveReportAsync(selectedReport.id, currentUser?.name || 'Phạm Ngọc Thúy');
+      if (res.success) {
+        setSyncFeedback(
+          res.remoteSynced
+            ? { type: 'success', message: `Đã duyệt báo cáo lớp ${selectedClass.name} và đồng bộ trực tuyến.` }
+            : { type: 'warning', message: `Đã duyệt báo cáo lớp ${selectedClass.name} cục bộ; đồng bộ đám mây tạm gián đoạn.` }
+        );
+      }
+      setIsConfirmApproveModalOpen(false);
+      setViewingReportClassId(null);
+    } finally {
+      setIsActionSubmitting(false);
+    }
   };
 
   // Revision request action (Mục 15)
-  const handleSubmitRevision = () => {
+  const handleSubmitRevision = async () => {
+    if (isActionSubmitting) return;
     setRevisionError(null);
     if (!revisionReasonInput.trim()) {
       setRevisionError('Vui lòng nhập nội dung chi tiết cần yêu cầu GVCN chỉnh sửa.');
       return;
     }
     if (selectedReport) {
-      storageService.requestRevision(
-        selectedReport.id,
-        revisionReasonInput.trim(),
-        currentUser?.name || 'Phạm Ngọc Thúy'
-      );
-      setIsRevisionModalOpen(false);
-      setRevisionReasonInput('');
-      setRevisionError(null);
-      setViewingReportClassId(null);
+      setIsActionSubmitting(true);
+      try {
+        const res = await storageService.requestRevisionAsync(
+          selectedReport.id,
+          revisionReasonInput.trim(),
+          currentUser?.name || 'Phạm Ngọc Thúy'
+        );
+        if (res.success) {
+          setSyncFeedback(
+            res.remoteSynced
+              ? { type: 'success', message: `Đã gửi yêu cầu chỉnh sửa cho GVCN lớp ${selectedReport.className}.` }
+              : { type: 'warning', message: `Đã lưu yêu cầu chỉnh sửa cho lớp ${selectedReport.className} cục bộ; đồng bộ đám mây tạm gián đoạn.` }
+          );
+        }
+        setIsRevisionModalOpen(false);
+        setRevisionReasonInput('');
+        setRevisionError(null);
+        setViewingReportClassId(null);
+      } finally {
+        setIsActionSubmitting(false);
+      }
     }
   };
 
   // Unlock action
-  const handleSubmitUnlock = () => {
+  const handleSubmitUnlock = async () => {
+    if (isActionSubmitting) return;
     setUnlockError(null);
     if (!unlockReasonInput.trim()) {
       setUnlockError('Vui lòng nhập lí do mở khóa báo cáo (ghi vào nhật ký hệ thống).');
       return;
     }
     if (selectedReport) {
-      storageService.unlockReport(
-        selectedReport.id,
-        unlockReasonInput.trim(),
-        currentUser?.name || 'Phạm Ngọc Thúy'
-      );
-      setIsUnlockModalOpen(false);
-      setUnlockReasonInput('');
-      setUnlockError(null);
-      setViewingReportClassId(null);
+      setIsActionSubmitting(true);
+      try {
+        const res = await storageService.unlockReportAsync(
+          selectedReport.id,
+          unlockReasonInput.trim(),
+          currentUser?.name || 'Phạm Ngọc Thúy'
+        );
+        if (res.success) {
+          setSyncFeedback(
+            res.remoteSynced
+              ? { type: 'success', message: `Đã mở khóa báo cáo lớp ${selectedReport.className}.` }
+              : { type: 'warning', message: `Đã mở khóa báo cáo lớp ${selectedReport.className} cục bộ; đồng bộ đám mây tạm gián đoạn.` }
+          );
+        }
+        setIsUnlockModalOpen(false);
+        setUnlockReasonInput('');
+        setUnlockError(null);
+        setViewingReportClassId(null);
+      } finally {
+        setIsActionSubmitting(false);
+      }
     }
   };
 
   // Batch approval (Mục 17)
-  const handleBatchApprove = () => {
-    if (selectedPendingClassIds.length === 0) return;
+  const handleBatchApprove = async () => {
+    if (selectedPendingClassIds.length === 0 || isActionSubmitting) return;
     const targetReportIds: string[] = [];
     selectedPendingClassIds.forEach(cId => {
-      const rep = reportMap.get(cId);
+      const rep = reportMap.get(normalizeClassKey(cId));
       if (rep && (rep.status === 'PENDING_APPROVAL' || (rep.status as string) === 'submitted')) {
         targetReportIds.push(rep.id);
       }
     });
 
     if (targetReportIds.length > 0) {
-      storageService.batchApproveReports(targetReportIds, currentUser?.name || 'Phạm Ngọc Thúy');
-      setSelectedPendingClassIds([]);
-      setIsBatchConfirmOpen(false);
+      setIsActionSubmitting(true);
+      try {
+        const res = await storageService.batchApproveReportsAsync(targetReportIds, currentUser?.name || 'Phạm Ngọc Thúy');
+        setSyncFeedback(
+          res.remoteSynced
+            ? { type: 'success', message: `Đã duyệt thành công ${res.count} báo cáo lớp.` }
+            : { type: 'warning', message: `Đã duyệt ${res.count} báo cáo cục bộ; đồng bộ đám mây tạm gián đoạn.` }
+        );
+        setSelectedPendingClassIds([]);
+        setIsBatchConfirmOpen(false);
+      } finally {
+        setIsActionSubmitting(false);
+      }
     }
   };
 
@@ -299,7 +358,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return classes.filter(cls => {
       if (activeGradeFilter > 0 && cls.grade !== activeGradeFilter) return false;
 
-      const rep = reportMap.get(cls.id);
+      const rep = getReportForClass(cls);
       const status = rep ? rep.status : 'NOT_SUBMITTED';
 
       if (activeStatusFilter === 'ALL') return true;
@@ -605,6 +664,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* ==================================================
           MỤC XIII, XIV, LXIII, LXIV: THEO DÕI BÁO CÁO SĨ SỐ BUỔI SÁNG & CẦN XỬ LÝ NGAY
       ================================================== */}
+      {syncFeedback && (
+        <div className={`rounded-2xl p-3.5 border text-xs flex items-center justify-between gap-3 ${
+          syncFeedback.type === 'success'
+            ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+            : 'bg-amber-50 border-amber-300 text-amber-950'
+        }`}>
+          <div className="flex items-center gap-2 font-bold">
+            {syncFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            )}
+            <span>{syncFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncFeedback(null)}
+            className="text-slate-500 hover:text-slate-800 font-bold px-2 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {(adminView === 'MORNING' || adminView === 'AFTERNOON') && (
         <MorningProgressWidget
           currentDate={currentDate}
@@ -613,9 +696,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           reports={adminView === 'AFTERNOON' ? afternoonReports : morningReports}
           settings={settings}
           onReviewReport={(cId) => {
-            setViewingReportClassId(cId);
-            setViewingReportSession(adminView);
-            setIsConfirmApproveModalOpen(true);
+            const rep = storageService.getReportByDateAndClass(currentDate, cId, adminView);
+            if (!rep || rep.status === 'NOT_SUBMITTED' || (rep.status as string) === 'not_reported') {
+              setInfoClassId(cId);
+            } else {
+              setViewingReportClassId(cId);
+              setViewingReportSession(adminView);
+            }
           }}
           onNavigateToProgressPage={() => onNavigate('morning_progress')}
         />
@@ -1304,9 +1391,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     onChange={(e) => {
                       if (e.target.checked) {
                         const pendingIds: string[] = [];
-                        reports.forEach(r => {
-                          if (r.status === 'PENDING_APPROVAL' || (r.status as string) === 'submitted') {
-                            pendingIds.push(r.classId);
+                        classes.forEach(cls => {
+                          const r = getReportForClass(cls);
+                          if (r && (r.status === 'PENDING_APPROVAL' || (r.status as string) === 'submitted')) {
+                            pendingIds.push(cls.id);
                           }
                         });
                         setSelectedPendingClassIds(pendingIds);
@@ -1334,7 +1422,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {displayedClasses.map((cls, idx) => {
-                const rep = reportMap.get(cls.id);
+                const rep = getReportForClass(cls);
                 const isPending = rep && (rep.status === 'PENDING_APPROVAL' || (rep.status as string) === 'submitted');
                 const isApproved = rep && rep.status === 'APPROVED';
                 const isLocked = rep && (rep.status === 'LOCKED' || (rep.status as string) === 'locked');
@@ -1503,7 +1591,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* GIAO DIỆN MOBILE CARD */}
         <div className="lg:hidden p-3 space-y-3">
           {displayedClasses.map((cls, idx) => {
-            const rep = reportMap.get(cls.id);
+            const rep = getReportForClass(cls);
             const isPending = rep && (rep.status === 'PENDING_APPROVAL' || (rep.status as string) === 'submitted');
             const isApproved = rep && rep.status === 'APPROVED';
             const isLocked = rep && (rep.status === 'LOCKED' || (rep.status as string) === 'locked');
@@ -1783,7 +1871,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Danh sách học sinh vắng / thay đổi:
               </div>
 
-              {selectedReport.records.filter(r => (r.status as string).toUpperCase() !== 'PRESENT').length === 0 ? (
+              {(selectedReport.records || []).filter(r => (r.status as string).toUpperCase() !== 'PRESENT').length === 0 ? (
                 <div className="p-4 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                   <span>GVCN xác nhận lớp đủ sĩ số.</span>
@@ -1802,7 +1890,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {selectedReport.records
+                      {(selectedReport.records || [])
                         .filter(r => (r.status as string).toUpperCase() !== 'PRESENT')
                         .map((stu, sIdx) => (
                           <tr key={stu.studentId} className="hover:bg-slate-50">
@@ -1930,17 +2018,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="flex items-center justify-center gap-3 pt-2">
               <button
                 type="button"
+                disabled={isActionSubmitting}
                 onClick={() => setIsConfirmApproveModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
               >
                 HỦY
               </button>
               <button
                 type="button"
+                disabled={isActionSubmitting}
                 onClick={handleExecuteSingleApprove}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md cursor-pointer"
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-md cursor-pointer"
               >
-                XÁC NHẬN DUYỆT
+                {isActionSubmitting ? 'ĐANG DUYỆT...' : 'XÁC NHẬN DUYỆT'}
               </button>
             </div>
           </div>
@@ -2030,10 +2120,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 HỦY
               </button>
               <button
+                disabled={isActionSubmitting}
                 onClick={handleSubmitRevision}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
-                GỬI YÊU CẦU
+                {isActionSubmitting ? 'ĐANG GỬI...' : 'GỬI YÊU CẦU'}
               </button>
             </div>
           </div>
@@ -2069,19 +2160,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             />
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
+                disabled={isActionSubmitting}
                 onClick={() => {
                   setIsUnlockModalOpen(false);
                   setUnlockError(null);
                 }}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
               >
                 HỦY
               </button>
               <button
+                disabled={isActionSubmitting}
                 onClick={handleSubmitUnlock}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
-                XÁC NHẬN MỞ KHÓA
+                {isActionSubmitting ? 'ĐANG MỞ KHÓA...' : 'XÁC NHẬN MỞ KHÓA'}
               </button>
             </div>
           </div>
@@ -2103,16 +2196,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </p>
             <div className="flex items-center justify-center gap-3 pt-2">
               <button
+                disabled={isActionSubmitting}
                 onClick={() => setIsBatchConfirmOpen(false)}
-                className="px-4 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                className="px-4 py-2 bg-slate-100 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Hủy
               </button>
               <button
+                disabled={isActionSubmitting}
                 onClick={handleBatchApprove}
-                className="px-5 py-2 bg-emerald-600 text-white rounded-xl text-xs font-black shadow-md hover:bg-emerald-700 cursor-pointer"
+                className="px-5 py-2 bg-emerald-600 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-md hover:bg-emerald-700 cursor-pointer"
               >
-                XÁC NHẬN DUYỆT
+                {isActionSubmitting ? 'ĐANG DUYỆT...' : 'XÁC NHẬN DUYỆT'}
               </button>
             </div>
           </div>

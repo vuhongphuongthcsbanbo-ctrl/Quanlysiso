@@ -17,16 +17,22 @@ import {
   normalizePeriodSession,
   getSessionDisplayName,
 } from '../types';
-import { DEFAULT_SETTINGS } from '../config/constants';
 import {
+  DEFAULT_SETTINGS,
   INITIAL_USERS,
   INITIAL_CLASSES,
   OFFICIAL_TEACHERS,
   INITIAL_STUDENTS,
   generateInitialReports,
   INITIAL_AUDIT_LOGS,
-} from '../data/initialSeedData';
+} from '../config/constants';
 import { getTodayDateString } from '../utils/formatters';
+import {
+  getVietnamDateString,
+  getVietnamTimeString,
+  normalizeClassKey,
+  parseReportTimestamp,
+} from '../utils/vietnamTime';
 import { notificationService } from './notificationService';
 import { supabaseService } from './supabaseService';
 
@@ -871,13 +877,6 @@ class StorageService {
       // ignore
     }
 
-    // 8. Đồng bộ dọn dẹp lên Supabase nền nếu online
-    try {
-      supabaseService.pushAllToSupabase().catch(() => {});
-    } catch {
-      // ignore
-    }
-
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     }
@@ -1159,13 +1158,13 @@ class StorageService {
             (s.classId === cls.id ||
               s.className === cls.name ||
               s.classId === cls.name ||
-              s.className?.toLowerCase() === cls.name?.toLowerCase()) &&
-            s.status === 'active'
+              normalizeClassKey(s.classId || s.className) === normalizeClassKey(cls.id || cls.name)) &&
+            (s.status === 'active' || !s.status)
         );
         const maleCount = clsStudents.filter(s => s.gender === 'male').length;
         const femaleCount = clsStudents.filter(s => s.gender === 'female').length;
         const boardingCount = clsStudents.filter(s => s.boardingType === 'BOARDING').length;
-        const nonBoardingCount = clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length;
+        const nonBoardingCount = clsStudents.filter(s => s.boardingType !== 'BOARDING').length;
 
         const isDemo = cls.teacherName && demoTeacherNames.includes(cls.teacherName);
         let finalTeacherName = isDemo ? 'Chưa phân công' : (cls.teacherName || 'Chưa phân công');
@@ -1467,37 +1466,29 @@ class StorageService {
     // Đồng bộ lại số lượng học sinh trong 20 lớp chính thức
     const classes = this.getClasses();
     const updatedClasses = classes.map(c => {
-      const clsStudents = realStudents.filter(s => s.className === c.name && s.status === 'active');
+      const clsStudents = realStudents.filter(
+        s =>
+          (s.className === c.name || normalizeClassKey(s.classId || s.className) === normalizeClassKey(c.id || c.name)) &&
+          (s.status === 'active' || !s.status)
+      );
       return {
         ...c,
         totalStudents: clsStudents.length,
         maleCount: clsStudents.filter(s => s.gender === 'male').length,
         femaleCount: clsStudents.filter(s => s.gender === 'female').length,
         boardingCount: clsStudents.filter(s => s.boardingType === 'BOARDING').length,
-        nonBoardingCount: clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length,
-        dayCount: clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length,
+        nonBoardingCount: clsStudents.filter(s => s.boardingType !== 'BOARDING').length,
+        dayCount: clsStudents.filter(s => s.boardingType !== 'BOARDING').length,
       };
     });
     localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
 
-    if (realStudents.length === 0) {
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify([]));
-      localStorage.removeItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS);
-    }
-
     this.addAuditLog(
       currentUserName,
-      `Đã xóa toàn bộ dữ liệu học sinh demo (${prev.length - realStudents.length} học sinh). Cơ sở dữ liệu hiện có ${realStudents.length} học sinh thật, sẵn sàng tiếp nhận file chuẩn của nhà trường.`,
+      `Đã xóa toàn bộ dữ liệu học sinh demo (${prev.length - realStudents.length} học sinh). Cơ sở dữ liệu hiện có ${realStudents.length} học sinh thật.`,
       'student',
       'XÓA HỌC SINH DEMO'
     );
-
-    // Đồng bộ dọn dẹp lên Supabase nền nếu online
-    try {
-      supabaseService.pushAllToSupabase().catch(() => {});
-    } catch {
-      // ignore
-    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
@@ -1506,14 +1497,14 @@ class StorageService {
   }
 
   public getStudentsByClass(classId: string): Student[] {
-    const norm = classId.toLowerCase().replace(/^cls_/, '');
+    const norm = normalizeClassKey(classId);
     return this.getStudents().filter(
       s =>
         (s.classId === classId ||
           s.className === classId ||
-          (s.className && s.className.toLowerCase().replace(/^cls_/, '') === norm) ||
-          (s.classId && s.classId.toLowerCase().replace(/^cls_/, '') === norm)) &&
-        s.status === 'active'
+          normalizeClassKey(s.className) === norm ||
+          normalizeClassKey(s.classId) === norm) &&
+        (s.status === 'active' || !s.status)
     );
   }
 
@@ -1677,7 +1668,7 @@ class StorageService {
       const reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
       if (reports.length === 0) return [];
 
-      const students = this.getStudents().filter(s => s.status === 'active');
+      const students = this.getStudents().filter(s => s.status === 'active' || !s.status);
       if (students.length === 0) return reports;
 
       const studentsByClass = new Map<string, Student[]>();
@@ -1736,8 +1727,15 @@ class StorageService {
   ): AttendanceReport | undefined {
     const reports = this.getReports();
     const norm = normalizeSession(session);
+    const classKey = normalizeClassKey(classId);
     return reports.find(
-      r => r.date === date && (r.classId === classId || r.className === classId) && normalizeSession(r.session) === norm
+      r =>
+        r.date === date &&
+        (r.classId === classId ||
+          r.className === classId ||
+          normalizeClassKey(r.classId) === classKey ||
+          normalizeClassKey(r.className) === classKey) &&
+        normalizeSession(r.session) === norm
     );
   }
 
@@ -1750,24 +1748,30 @@ class StorageService {
     return reports;
   }
 
-  public saveReport(report: AttendanceReport) {
+  private persistReportLocal(report: AttendanceReport): AttendanceReport {
     const reports = this.getReports();
     const targetSession = normalizeSession(report.session);
+    const targetClassKey = normalizeClassKey(report.classId || report.className);
+    const isoNow = new Date().toISOString();
+    const normalizedUpdatedAt =
+      report.updatedAt && /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(report.updatedAt)
+        ? report.updatedAt
+        : isoNow;
+
     const normalizedReport: AttendanceReport = {
       ...report,
       session: targetSession,
+      updatedAt: normalizedUpdatedAt,
       records: (report.records || []).map(rec => ({
         ...rec,
         session: targetSession,
       })),
     };
 
-    // Khóa duy nhất (Mục I & IX): classId + date + session
-    // Tuyệt đối không ghi đè sáng bằng chiều và ngược lại
     const idx = reports.findIndex(
       r =>
         r.date === normalizedReport.date &&
-        (r.classId === normalizedReport.classId || r.className === normalizedReport.className) &&
+        normalizeClassKey(r.classId || r.className) === targetClassKey &&
         normalizeSession(r.session) === targetSession
     );
 
@@ -1777,10 +1781,6 @@ class StorageService {
       reports.push(normalizedReport);
     }
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-
-    // Đồng bộ tức thời lên Supabase và Server backend ở chế độ nền
-    supabaseService.saveReportToSupabase(normalizedReport);
-    this.postToServer('/api/reports/attendance-sync', { report: normalizedReport });
     this.triggerAttendanceAutoSave(
       normalizedReport.date,
       targetSession,
@@ -1789,30 +1789,54 @@ class StorageService {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     }
+    return normalizedReport;
   }
 
-  // APPROVAL WORKFLOW METHODS (Section L, M, N, O, V)
-  public approveReport(reportId: string, approvedBy: string): boolean {
+  public saveReport(report: AttendanceReport) {
+    const normalizedReport = this.persistReportLocal(report);
+    // Đồng bộ tức thời lên Supabase và Server backend ở chế độ nền
+    supabaseService.saveReportToSupabase(normalizedReport).catch(() => {});
+    this.postToServer('/api/reports/attendance-sync', { report: normalizedReport });
+  }
+
+  public async saveReportAsync(
+    report: AttendanceReport
+  ): Promise<{ success: boolean; remoteSynced: boolean; serverSynced: boolean; error?: string }> {
+    const normalizedReport = this.persistReportLocal(report);
+    const [supaRes, serverSynced] = await Promise.all([
+      supabaseService.saveReportToSupabase(normalizedReport),
+      this.postToServer('/api/reports/attendance-sync', { report: normalizedReport }),
+    ]);
+    return {
+      success: true,
+      remoteSynced: supaRes.success,
+      serverSynced,
+      error: supaRes.error,
+    };
+  }
+
+  private applyApproveLocal(
+    reportId: string,
+    approvedBy: string
+  ): AttendanceReport | null {
     const reports = this.getReports();
     const report = reports.find(r => r.id === reportId);
-    if (!report) return false;
+    if (!report) return null;
 
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    const timestamp = `${report.date} ${timeStr}`;
+    const displayTs = `${getVietnamDateString()} ${getVietnamTimeString()}`;
+    const isoNow = new Date().toISOString();
 
     report.status = 'APPROVED';
-    report.approvedAt = timestamp;
+    report.approvedAt = displayTs;
     report.approvedBy = approvedBy;
-    report.updatedAt = timestamp;
+    report.updatedAt = isoNow;
 
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-    supabaseService.saveReportToSupabase(report);
 
-    // Gửi thông báo đã duyệt cho GVCN (Mục LVII)
     const teacherUser = this.getUsers().find(
-      u => u.assignedClassId === report.classId || u.assignedClassName === report.className
+      u =>
+        normalizeClassKey(u.assignedClassId || u.assignedClassName) ===
+        normalizeClassKey(report.classId || report.className)
     );
     const recipientId = teacherUser?.id || report.teacherId || 'gvcn';
 
@@ -1840,32 +1864,62 @@ class StorageService {
       'DUYỆT BÁO CÁO'
     );
     this.triggerAttendanceAutoSave(report.date, report.session, approvedBy);
-    window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+    }
+    return report;
+  }
+
+  // APPROVAL WORKFLOW METHODS (Section L, M, N, O, V)
+  public approveReport(reportId: string, approvedBy: string): boolean {
+    const report = this.applyApproveLocal(reportId, approvedBy);
+    if (!report) return false;
+    supabaseService.saveReportToSupabase(report).catch(() => {});
+    this.postToServer('/api/reports/attendance-sync', { report });
     return true;
   }
 
-  public batchApproveReports(reportIds: string[], approvedBy: string): number {
-    const reports = this.getReports();
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  public async approveReportAsync(
+    reportId: string,
+    approvedBy: string
+  ): Promise<{ success: boolean; remoteSynced: boolean; error?: string }> {
+    const report = this.applyApproveLocal(reportId, approvedBy);
+    if (!report) return { success: false, remoteSynced: false, error: 'Không tìm thấy báo cáo.' };
+    const [supaRes] = await Promise.all([
+      supabaseService.saveReportToSupabase(report),
+      this.postToServer('/api/reports/attendance-sync', { report }),
+    ]);
+    return { success: true, remoteSynced: supaRes.success, error: supaRes.error };
+  }
 
-    let count = 0;
+  private applyBatchApproveLocal(
+    reportIds: string[],
+    approvedBy: string
+  ): AttendanceReport[] {
+    const reports = this.getReports();
+    const displayTs = `${getVietnamDateString()} ${getVietnamTimeString()}`;
+    const isoNow = new Date().toISOString();
+
+    const approvedReports: AttendanceReport[] = [];
     const approvedClassNames: string[] = [];
     const allUsers = this.getUsers();
 
     reports.forEach(r => {
-      if (reportIds.includes(r.id) && r.status === 'PENDING_APPROVAL') {
+      if (
+        reportIds.includes(r.id) &&
+        (r.status === 'PENDING_APPROVAL' || (r.status as string) === 'submitted')
+      ) {
         r.status = 'APPROVED';
-        r.approvedAt = `${r.date} ${timeStr}`;
+        r.approvedAt = displayTs;
         r.approvedBy = approvedBy;
-        r.updatedAt = `${r.date} ${timeStr}`;
-        count++;
+        r.updatedAt = isoNow;
+        approvedReports.push(r);
         approvedClassNames.push(r.className);
 
-        // Gửi thông báo duyệt cho từng GVCN
         const teacherUser = allUsers.find(
-          u => u.assignedClassId === r.classId || u.assignedClassName === r.className
+          u =>
+            normalizeClassKey(u.assignedClassId || u.assignedClassName) ===
+            normalizeClassKey(r.classId || r.className)
         );
         notificationService.createNotification({
           recipientUserId: teacherUser?.id || r.teacherId || 'gvcn',
@@ -1886,46 +1940,74 @@ class StorageService {
       }
     });
 
-    if (count > 0) {
+    if (approvedReports.length > 0) {
       localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-      reports
-        .filter(r => reportIds.includes(r.id))
-        .forEach(r => supabaseService.saveReportToSupabase(r));
 
       this.addAuditLog(
         approvedBy,
-        `Duyệt nhanh hàng loạt ${count} lớp: ${approvedClassNames.join(', ')}`,
+        `Duyệt nhanh hàng loạt ${approvedReports.length} lớp: ${approvedClassNames.join(', ')}`,
         'attendance',
         'DUYỆT HÀNG LOẠT'
       );
       const uniqueDateSessions = new Map<string, { date: string; session: SessionType }>();
-      reports
-        .filter(r => reportIds.includes(r.id))
-        .forEach(r => {
-          const ns = normalizeSession(r.session);
-          uniqueDateSessions.set(`${r.date}_${ns}`, { date: r.date, session: ns });
-        });
+      approvedReports.forEach(r => {
+        const ns = normalizeSession(r.session);
+        uniqueDateSessions.set(`${r.date}_${ns}`, { date: r.date, session: ns });
+      });
       uniqueDateSessions.forEach(({ date, session }) => {
         this.triggerAttendanceAutoSave(date, session, approvedBy);
       });
-      window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      }
     }
-    return count;
+    return approvedReports;
   }
 
-  public requestRevision(reportId: string, reason: string, requestedBy: string): boolean {
+  public batchApproveReports(reportIds: string[], approvedBy: string): number {
+    const approvedReports = this.applyBatchApproveLocal(reportIds, approvedBy);
+    if (approvedReports.length > 0) {
+      approvedReports.forEach(r => supabaseService.saveReportToSupabase(r).catch(() => {}));
+      this.postToServer('/api/reports/attendance-sync', { reports: approvedReports });
+    }
+    return approvedReports.length;
+  }
+
+  public async batchApproveReportsAsync(
+    reportIds: string[],
+    approvedBy: string
+  ): Promise<{ count: number; remoteSynced: boolean; error?: string }> {
+    const approvedReports = this.applyBatchApproveLocal(reportIds, approvedBy);
+    if (approvedReports.length === 0) {
+      return { count: 0, remoteSynced: true };
+    }
+    const [supaResults] = await Promise.all([
+      Promise.all(approvedReports.map(r => supabaseService.saveReportToSupabase(r))),
+      this.postToServer('/api/reports/attendance-sync', { reports: approvedReports }),
+    ]);
+    const failed = supaResults.find(res => !res.success);
+    return {
+      count: approvedReports.length,
+      remoteSynced: !failed,
+      error: failed?.error,
+    };
+  }
+
+  private applyRequestRevisionLocal(
+    reportId: string,
+    reason: string,
+    requestedBy: string
+  ): AttendanceReport | null {
     const reports = this.getReports();
     const report = reports.find(r => r.id === reportId);
-    if (!report) return false;
+    if (!report) return null;
 
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    const timestamp = `${report.date} ${timeStr}`;
+    const displayTs = `${getVietnamDateString()} ${getVietnamTimeString()}`;
+    const isoNow = new Date().toISOString();
 
     const currentHistory = report.revisionHistory || [];
     currentHistory.push({
-      timestamp,
+      timestamp: displayTs,
       requestedBy,
       reason,
       notes: report.notes,
@@ -1933,17 +2015,17 @@ class StorageService {
 
     report.status = 'REVISION_REQUIRED';
     report.revisionReason = reason;
-    report.revisionRequestedAt = timestamp;
+    report.revisionRequestedAt = displayTs;
     report.revisionCount = (report.revisionCount || 0) + 1;
     report.revisionHistory = currentHistory;
-    report.updatedAt = timestamp;
+    report.updatedAt = isoNow;
 
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-    supabaseService.saveReportToSupabase(report);
 
-    // Ngay lập tức tạo thông báo cho GVCN (Mục XXI, Test 6)
     const teacherUser = this.getUsers().find(
-      u => u.assignedClassId === report.classId || u.assignedClassName === report.className
+      u =>
+        normalizeClassKey(u.assignedClassId || u.assignedClassName) ===
+        normalizeClassKey(report.classId || report.className)
     );
     const recipientId = teacherUser?.id || report.teacherId || 'gvcn';
 
@@ -1973,30 +2055,55 @@ class StorageService {
       'attendance',
       'YÊU CẦU CHỈNH SỬA'
     );
-    window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+    }
+    return report;
+  }
+
+  public requestRevision(reportId: string, reason: string, requestedBy: string): boolean {
+    const report = this.applyRequestRevisionLocal(reportId, reason, requestedBy);
+    if (!report) return false;
+    supabaseService.saveReportToSupabase(report).catch(() => {});
+    this.postToServer('/api/reports/attendance-sync', { report });
     return true;
   }
 
-  public unlockReport(reportId: string, reason: string, unlockedBy: string): boolean {
+  public async requestRevisionAsync(
+    reportId: string,
+    reason: string,
+    requestedBy: string
+  ): Promise<{ success: boolean; remoteSynced: boolean; error?: string }> {
+    const report = this.applyRequestRevisionLocal(reportId, reason, requestedBy);
+    if (!report) return { success: false, remoteSynced: false, error: 'Không tìm thấy báo cáo.' };
+    const [supaRes] = await Promise.all([
+      supabaseService.saveReportToSupabase(report),
+      this.postToServer('/api/reports/attendance-sync', { report }),
+    ]);
+    return { success: true, remoteSynced: supaRes.success, error: supaRes.error };
+  }
+
+  private applyUnlockLocal(
+    reportId: string,
+    reason: string,
+    unlockedBy: string
+  ): AttendanceReport | null {
     const reports = this.getReports();
     const report = reports.find(r => r.id === reportId);
-    if (!report) return false;
+    if (!report) return null;
 
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    const timestamp = `${report.date} ${timeStr}`;
+    const displayTs = `${getVietnamDateString()} ${getVietnamTimeString()}`;
+    const isoNow = new Date().toISOString();
 
-    report.status = 'PENDING_APPROVAL'; // Return to pending approval after unlock so it can be re-reviewed
+    report.status = 'PENDING_APPROVAL';
     report.unlockReason = reason;
     report.unlockedBy = unlockedBy;
-    report.unlockedAt = timestamp;
+    report.unlockedAt = displayTs;
     report.lockedAt = undefined;
     report.lockedBy = undefined;
-    report.updatedAt = timestamp;
+    report.updatedAt = isoNow;
 
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-    supabaseService.saveReportToSupabase(report);
     this.addAuditLog(
       unlockedBy,
       `Mở khóa báo cáo Lớp ${report.className} với lí do: "${reason}"`,
@@ -2007,31 +2114,51 @@ class StorageService {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     }
+    return report;
+  }
+
+  public unlockReport(reportId: string, reason: string, unlockedBy: string): boolean {
+    const report = this.applyUnlockLocal(reportId, reason, unlockedBy);
+    if (!report) return false;
+    supabaseService.saveReportToSupabase(report).catch(() => {});
+    this.postToServer('/api/reports/attendance-sync', { report });
     return true;
+  }
+
+  public async unlockReportAsync(
+    reportId: string,
+    reason: string,
+    unlockedBy: string
+  ): Promise<{ success: boolean; remoteSynced: boolean; error?: string }> {
+    const report = this.applyUnlockLocal(reportId, reason, unlockedBy);
+    if (!report) return { success: false, remoteSynced: false, error: 'Không tìm thấy báo cáo.' };
+    const [supaRes] = await Promise.all([
+      supabaseService.saveReportToSupabase(report),
+      this.postToServer('/api/reports/attendance-sync', { report }),
+    ]);
+    return { success: true, remoteSynced: supaRes.success, error: supaRes.error };
   }
 
   // LOCK/FINALIZE ALL REPORTS (Section R, S, XLVII, XLVIII)
   public lockAllReportsForDate(date: string, session: SessionType = 'MORNING', lockedBy: string) {
     const reports = this.getReports();
     const norm = normalizeSession(session);
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    const timestamp = `${date} ${timeStr}`;
+    const displayTs = `${getVietnamDateString()} ${getVietnamTimeString()}`;
+    const isoNow = new Date().toISOString();
 
     const lockedReports: AttendanceReport[] = [];
     reports.forEach(r => {
       if (r.date === date && normalizeSession(r.session) === norm && r.status === 'APPROVED') {
         r.status = 'LOCKED';
-        r.lockedAt = timestamp;
+        r.lockedAt = displayTs;
         r.lockedBy = lockedBy;
-        r.updatedAt = timestamp;
+        r.updatedAt = isoNow;
         lockedReports.push(r);
       }
     });
 
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-    lockedReports.forEach(r => supabaseService.saveReportToSupabase(r));
+    lockedReports.forEach(r => supabaseService.saveReportToSupabase(r).catch(() => {}));
     if (lockedReports.length > 0) {
       this.postToServer('/api/reports/attendance-sync', { reports: lockedReports });
     }
@@ -2051,15 +2178,18 @@ class StorageService {
     }
   }
 
-  private postToServer(url: string, body: any) {
-    if (typeof fetch === 'undefined') return;
-    fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }).catch(() => {
-      // Không chặn luồng chính nếu server tạm gián đoạn
-    });
+  private async postToServer(url: string, body: any): Promise<boolean> {
+    if (typeof fetch === 'undefined') return false;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   private deleteFromServer(url: string) {
@@ -2392,21 +2522,38 @@ class StorageService {
 
       // 3. Hợp nhất Attendance Reports
       const serverAtt: AttendanceReport[] = Array.isArray(data.attendanceReports) ? data.attendanceReports : [];
-      if (serverAtt.length > 0) {
-        const localAtt = this.getReports();
+      const localAtt = this.getReports();
+      if (serverAtt.length > 0 || localAtt.length > 0) {
         const attMap = new Map<string, AttendanceReport>();
+        const serverByKey = new Map<string, AttendanceReport>();
         const getKey = (r: AttendanceReport) =>
-          `${r.date}_${(r.classId || r.className || '').toLowerCase()}_${normalizeSession(r.session)}`;
-        for (const r of localAtt) attMap.set(getKey(r), r);
+          `${r.date}_${normalizeClassKey(r.classId || r.className)}_${normalizeSession(r.session)}`;
+
+        for (const r of serverAtt) {
+          serverByKey.set(getKey(r), r);
+        }
+        for (const r of localAtt) {
+          attMap.set(getKey(r), r);
+        }
         for (const r of serverAtt) {
           const k = getKey(r);
           const existing = attMap.get(k);
-          if (!existing || (r.updatedAt || '') > (existing.updatedAt || '')) {
+          if (!existing || parseReportTimestamp(r.updatedAt) > parseReportTimestamp(existing.updatedAt)) {
             attMap.set(k, r);
             changed = true;
           }
         }
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(Array.from(attMap.values())));
+        const mergedAtt = Array.from(attMap.values());
+        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(mergedAtt));
+
+        // Đẩy ngược các báo cáo mới hơn từ máy khách lên server để 2 chiều khớp nhau
+        const toPushAtt = mergedAtt.filter(r => {
+          const srv = serverByKey.get(getKey(r));
+          return !srv || parseReportTimestamp(r.updatedAt) > parseReportTimestamp(srv.updatedAt);
+        });
+        if (toPushAtt.length > 0) {
+          this.postToServer('/api/reports/attendance-sync', { reports: toPushAtt });
+        }
       }
 
       // 4. Hợp nhất Session Attendance Rate Logs (Tỉ lệ chuyên cần từng buổi)

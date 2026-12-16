@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
-import { INITIAL_CLASSES } from '../data/initialSeedData';
+import { INITIAL_CLASSES } from '../config/constants';
 import { PageId } from '../components/common/Sidebar';
 import { Student } from '../types';
 import {
@@ -33,9 +33,11 @@ export const TeacherClassPage: React.FC<TeacherClassPageProps> = ({
     const handleUpdate = () => setRefreshTick(t => t + 1);
     window.addEventListener('thcs_banbo_students_changed', handleUpdate);
     window.addEventListener('thcs_banbo_classes_changed', handleUpdate);
+    window.addEventListener('thcs_banbo_users_changed', handleUpdate);
     return () => {
       window.removeEventListener('thcs_banbo_students_changed', handleUpdate);
       window.removeEventListener('thcs_banbo_classes_changed', handleUpdate);
+      window.removeEventListener('thcs_banbo_users_changed', handleUpdate);
     };
   }, []);
 
@@ -87,7 +89,7 @@ export const TeacherClassPage: React.FC<TeacherClassPageProps> = ({
     if (defaultCls) return defaultCls;
 
     return null;
-  }, [currentUser]);
+  }, [currentUser, refreshTick]);
 
   const students: Student[] = useMemo(() => {
     if (!assignedClass) return [];
@@ -106,12 +108,12 @@ export const TeacherClassPage: React.FC<TeacherClassPageProps> = ({
   const maleCount = students.filter(s => s.gender === 'male').length;
   const femaleCount = students.filter(s => s.gender === 'female').length;
   const boardingCount = students.filter(s => s.boardingType === 'BOARDING').length;
-  const nonBoardingCount = students.filter(s => s.boardingType === 'NON_BOARDING').length;
+  const nonBoardingCount = students.filter(s => s.boardingType !== 'BOARDING').length;
 
   const filtered = useMemo(() => {
     return students.filter(s => {
       if (filterType === 'boarding' && s.boardingType !== 'BOARDING') return false;
-      if (filterType === 'non_boarding' && s.boardingType !== 'NON_BOARDING') return false;
+      if (filterType === 'non_boarding' && s.boardingType === 'BOARDING') return false;
       if (searchTerm.trim()) {
         const term = searchTerm.toLowerCase();
         const matchName = s.fullName.toLowerCase().includes(term);

@@ -61,27 +61,64 @@ const MainLayout: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<PageId>('dashboard');
   const [currentDate, setCurrentDate] = useState<string>(getTodayDateString());
   const [activeAttendanceSession, setActiveAttendanceSession] = useState<SessionType>('MORNING');
+  const [selectedAttendanceClassId, setSelectedAttendanceClassId] = useState<string | undefined>(undefined);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [viewingStudentId, setViewingStudentId] = useState<string | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
   useEffect(() => {
+    let isMounted = true;
+    const runFullSync = async () => {
+      try {
+        await Promise.all([
+          storageService.syncFromServer(),
+          supabaseService.pullFromSupabase(),
+        ]);
+        if (isMounted) {
+          periodReportService.reconcileAllAutoSavedReports(currentUser?.name || 'Hệ thống tự động');
+        }
+      } catch {
+        // ignore background sync errors
+      }
+    };
+
     periodReportService.reconcileAllAutoSavedReports(currentUser?.name || 'Hệ thống tự động');
-    storageService
-      .syncFromServer()
-      .then(() => {
-        periodReportService.reconcileAllAutoSavedReports(currentUser?.name || 'Hệ thống tự động');
-      })
-      .catch(() => {});
+    runFullSync();
     const unsub = supabaseService.subscribeToRealtimeChanges();
-    supabaseService
-      .pullFromSupabase()
-      .then(() => {
-        periodReportService.reconcileAllAutoSavedReports(currentUser?.name || 'Hệ thống tự động');
-      })
-      .catch(() => {});
+
+    const syncInterval = setInterval(runFullSync, 12000);
+    const handleFocus = () => {
+      runFullSync();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        runFullSync();
+      }
+    };
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key.includes('reports')) {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+      } else if (e.key.includes('students')) {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_students_changed'));
+      } else if (e.key.includes('classes')) {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
+      } else if (e.key.includes('users')) {
+        window.dispatchEvent(new CustomEvent('thcs_banbo_users_changed'));
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorageEvent);
+
     return () => {
+      isMounted = false;
+      clearInterval(syncInterval);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorageEvent);
       unsub();
     };
   }, []);
@@ -164,6 +201,7 @@ const MainLayout: React.FC = () => {
                 <AttendanceReportPage
                   currentDate={currentDate}
                   session={activeAttendanceSession}
+                  initialClassId={selectedAttendanceClassId}
                   onNavigateHome={() => setCurrentPage('dashboard')}
                 />
               )}
@@ -207,7 +245,11 @@ const MainLayout: React.FC = () => {
               {currentPage === 'unreported_classes' && (
                 <UnreportedClassesPage
                   currentDate={currentDate}
-                  onNavigateToClassReport={() => setCurrentPage('attendance_report')}
+                  onNavigateToClassReport={(classId, session) => {
+                    setSelectedAttendanceClassId(classId);
+                    if (session) setActiveAttendanceSession(session);
+                    setCurrentPage('attendance_report');
+                  }}
                 />
               )}
 

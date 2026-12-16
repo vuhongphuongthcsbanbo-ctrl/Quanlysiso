@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import { Teacher, EmploymentStatus, AccountStatus, UserRole } from '../types';
 import { storageService, STORAGE_KEYS } from './storageService';
 import { OFFICIAL_CLASS_NAMES } from './studentValidationService';
-import { OFFICIAL_TEACHERS } from '../data/initialSeedData';
+import { OFFICIAL_TEACHERS } from '../config/constants';
 
 const TEACHERS_STORAGE_KEY = 'thcs_banbo_v2_teachers';
 

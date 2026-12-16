@@ -1,4 +1,12 @@
-import { SchoolSettings, ReportStatus, AttendanceItemStatus } from '../types';
+import {
+  SchoolSettings,
+  User,
+  SchoolClass,
+  Student,
+  Teacher,
+  AttendanceReport,
+  AuditLog,
+} from '../types';
 
 export const DEFAULT_SETTINGS: SchoolSettings = {
   schoolName: 'TRƯỜNG THCS BẢN BO',
@@ -115,6 +123,75 @@ export const OFFICIAL_20_CLASSES = [
   { code: '9A4', name: '9A4', grade: 9, room: 'Phòng 404' },
   { code: '9A5', name: '9A5', grade: 9, room: 'Phòng 405' },
 ];
+
+export const INITIAL_CLASSES: SchoolClass[] = OFFICIAL_20_CLASSES.map(c => ({
+  id: `cls_${c.code.toLowerCase()}`,
+  code: c.code,
+  name: c.name,
+  grade: c.grade,
+  room: c.room,
+  teacherId: undefined,
+  teacherName: 'Chưa phân công',
+  teacherPhone: undefined,
+  totalStudents: 0,
+  maleCount: 0,
+  femaleCount: 0,
+  boardingCount: 0,
+  dayCount: 0,
+  nonBoardingCount: 0,
+  isActive: true,
+}));
+
+export const INITIAL_USERS: User[] = [
+  {
+    id: 'user_vuhongphuong',
+    username: 'vuhongphuong',
+    name: 'Vũ Hồng Phương',
+    fullName: 'Vũ Hồng Phương',
+    email: 'vuhongphuongthcsbanbo@gmail.com',
+    role: 'ADMIN',
+    phone: '0988 567 899',
+    title: 'Quản trị viên · THCS Bản Bo',
+    accountStatus: 'ACTIVE',
+    isActive: true,
+    createdAt: '2026-08-15',
+  },
+  {
+    id: 'user_tpt',
+    username: 'phamngocthuy',
+    name: 'Phạm Ngọc Thúy',
+    fullName: 'Phạm Ngọc Thúy',
+    email: 'phamngocthuy@thcsbanbo.edu.vn',
+    role: 'admin_tpt',
+    phone: '0989 123 888',
+    title: 'Tổng Phụ trách Đội',
+    accountStatus: 'ACTIVE',
+    isActive: true,
+    createdAt: '2026-08-15',
+  },
+  {
+    id: 'user_bgh',
+    username: 'hoangxuannhat',
+    name: 'Hoàng Xuân Nhật',
+    fullName: 'Hoàng Xuân Nhật',
+    email: 'hoangxuannhat@thcsbanbo.edu.vn',
+    role: 'principal',
+    phone: '0912 345 678',
+    title: 'Hiệu trưởng',
+    accountStatus: 'ACTIVE',
+    isActive: true,
+    createdAt: '2026-08-15',
+  },
+];
+
+export const OFFICIAL_TEACHERS: Teacher[] = [];
+export const INITIAL_STUDENTS: Student[] = [];
+export const INITIAL_AUDIT_LOGS: AuditLog[] = [];
+export const generateInitialReports = (
+  _dateStr?: string,
+  _students?: Student[],
+  _classes?: SchoolClass[]
+): AttendanceReport[] => [];
 
 export const ETHNIC_GROUPS = [
   'Thái',

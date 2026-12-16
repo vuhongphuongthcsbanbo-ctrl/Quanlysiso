@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { storageService } from '../services/storageService';
 import { schoolCalendarService } from '../services/schoolCalendarService';
 import { formatVietnameseDate } from '../utils/formatters';
+import { normalizeClassKey } from '../utils/vietnamTime';
 import { SessionType } from '../types';
 import {
   AlertCircle,
@@ -43,27 +44,38 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
     }
   }, [currentDate, daySchedule.afternoon.required, daySchedule.morning.required, sessionFilter]);
 
+  const [refreshTick, setRefreshTick] = useState(0);
+  useEffect(() => {
+    const handleUpdate = () => setRefreshTick(t => t + 1);
+    window.addEventListener('thcs_banbo_reports_changed', handleUpdate);
+    window.addEventListener('thcs_banbo_classes_changed', handleUpdate);
+    return () => {
+      window.removeEventListener('thcs_banbo_reports_changed', handleUpdate);
+      window.removeEventListener('thcs_banbo_classes_changed', handleUpdate);
+    };
+  }, []);
+
   const classes = useMemo(() => {
     return storageService.getClasses().filter(c => c.isActive);
-  }, []);
+  }, [refreshTick]);
 
   const morningReports = useMemo(() => {
     return storageService.getReportsByDate(currentDate, 'MORNING');
-  }, [currentDate]);
+  }, [currentDate, refreshTick]);
 
   const afternoonReports = useMemo(() => {
     return storageService.getReportsByDate(currentDate, 'AFTERNOON');
-  }, [currentDate]);
+  }, [currentDate, refreshTick]);
 
   const morningReportMap = useMemo(() => {
     const map = new Map<string, any>();
-    morningReports.forEach(r => map.set(r.classId, r));
+    morningReports.forEach(r => map.set(normalizeClassKey(r.classId || r.className), r));
     return map;
   }, [morningReports]);
 
   const afternoonReportMap = useMemo(() => {
     const map = new Map<string, any>();
-    afternoonReports.forEach(r => map.set(r.classId, r));
+    afternoonReports.forEach(r => map.set(normalizeClassKey(r.classId || r.className), r));
     return map;
   }, [afternoonReports]);
 
@@ -71,8 +83,9 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
   const unreportedList = useMemo(() => {
     return classes
       .map(cls => {
-        const mRep = morningReportMap.get(cls.id);
-        const aRep = afternoonReportMap.get(cls.id);
+        const clsKey = normalizeClassKey(cls.id || cls.name);
+        const mRep = morningReportMap.get(clsKey);
+        const aRep = afternoonReportMap.get(clsKey);
 
         const morningSubmitted = mRep && mRep.status !== 'NOT_SUBMITTED' && (mRep.status as string) !== 'not_reported';
         const afternoonSubmitted = aRep && aRep.status !== 'NOT_SUBMITTED' && (aRep.status as string) !== 'not_reported';
@@ -109,14 +122,14 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
   const totalClassesCount = classes.length;
   const morningUnreportedCount = daySchedule.morning.required
     ? classes.filter(c => {
-        const r = morningReportMap.get(c.id);
+        const r = morningReportMap.get(normalizeClassKey(c.id || c.name));
         return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
       }).length
     : 0;
 
   const afternoonUnreportedCount = daySchedule.afternoon.required
     ? classes.filter(c => {
-        const r = afternoonReportMap.get(c.id);
+        const r = afternoonReportMap.get(normalizeClassKey(c.id || c.name));
         return !r || r.status === 'NOT_SUBMITTED' || (r.status as string) === 'not_reported';
       }).length
     : 0;
@@ -124,8 +137,8 @@ export const UnreportedClassesPage: React.FC<UnreportedClassesPageProps> = ({
   const bothUnreportedCount =
     daySchedule.morning.required && daySchedule.afternoon.required
       ? classes.filter(c => {
-          const mr = morningReportMap.get(c.id);
-          const ar = afternoonReportMap.get(c.id);
+          const mr = morningReportMap.get(normalizeClassKey(c.id || c.name));
+          const ar = afternoonReportMap.get(normalizeClassKey(c.id || c.name));
           const mUn = !mr || mr.status === 'NOT_SUBMITTED' || (mr.status as string) === 'not_reported';
           const aUn = !ar || ar.status === 'NOT_SUBMITTED' || (ar.status as string) === 'not_reported';
           return mUn && aUn;

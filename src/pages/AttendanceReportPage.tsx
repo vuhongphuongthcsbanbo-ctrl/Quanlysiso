@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { storageService } from '../services/storageService';
 import { schoolCalendarService } from '../services/schoolCalendarService';
-import { INITIAL_CLASSES } from '../data/initialSeedData';
+import { INITIAL_CLASSES } from '../config/constants';
 import { calculateAttendanceSummary, AttendanceSummaryCalculation } from '../services/reportCalculationService';
 import { draftService } from '../services/draftService';
 import {
@@ -64,20 +64,23 @@ import { ConfirmDialog } from '../theme/designSystem';
 interface AttendanceReportPageProps {
   currentDate: string;
   session?: SessionType;
+  initialClassId?: string;
   onNavigateHome?: () => void;
 }
 
 export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
   currentDate,
   session: propSession,
+  initialClassId,
   onNavigateHome,
 }) => {
   const { currentUser, isTeacher, isAdmin } = useAuth();
-  const settings = storageService.getSettings();
+  const [refreshTick, setRefreshTick] = useState(0);
+  const settings = useMemo(() => storageService.getSettings(), [refreshTick]);
   
   const allClasses = useMemo(() => {
     return storageService.getClasses().filter(c => c.isActive);
-  }, []);
+  }, [refreshTick]);
 
   // Resolve assigned class for teacher
   const resolvedTeacherClass = useMemo(() => {
@@ -133,6 +136,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
   const [selectedClassId, setSelectedClassId] = useState<string>(() => {
     if (resolvedTeacherClass) return resolvedTeacherClass.id;
     if (currentUser?.assignedClassId) return currentUser.assignedClassId;
+    if (initialClassId) return initialClassId;
     return allClasses[0]?.id || 'cls_6a1';
   });
 
@@ -141,6 +145,12 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
       setSelectedClassId(resolvedTeacherClass.id);
     }
   }, [resolvedTeacherClass]);
+
+  useEffect(() => {
+    if (initialClassId && (!isTeacher || !resolvedTeacherClass)) {
+      setSelectedClassId(initialClassId);
+    }
+  }, [initialClassId, isTeacher, resolvedTeacherClass]);
 
   // Chế độ chọn buổi trong mục "Báo cáo hôm nay": BUỔI SÁNG, BUỔI CHIỀU hoặc TỔNG QUAN CẢ NGÀY
   const [activeSessionMode, setActiveSessionMode] = useState<TeacherSessionMode>(() => {
@@ -174,20 +184,24 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
   const currentClass = useMemo(() => {
     if (!selectedClassId) return null;
     return storageService.getClassById(selectedClassId) || null;
-  }, [selectedClassId]);
+  }, [selectedClassId, refreshTick]);
 
   // If teacher has NO assigned class (Mục II)
   const isTeacherWithoutClass = isTeacher && !resolvedTeacherClass && !currentUser?.assignedClassId;
-
-  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     const handleUpdate = () => setRefreshTick(v => v + 1);
     window.addEventListener('thcs_banbo_students_changed', handleUpdate);
     window.addEventListener('thcs_banbo_classes_changed', handleUpdate);
+    window.addEventListener('thcs_banbo_reports_changed', handleUpdate);
+    window.addEventListener('thcs_banbo_users_changed', handleUpdate);
+    window.addEventListener('thcs_banbo_settings_changed', handleUpdate);
     return () => {
       window.removeEventListener('thcs_banbo_students_changed', handleUpdate);
       window.removeEventListener('thcs_banbo_classes_changed', handleUpdate);
+      window.removeEventListener('thcs_banbo_reports_changed', handleUpdate);
+      window.removeEventListener('thcs_banbo_users_changed', handleUpdate);
+      window.removeEventListener('thcs_banbo_settings_changed', handleUpdate);
     };
   }, []);
 
@@ -224,6 +238,8 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
   // Track unsaved changes for navigation warning (Mục XLVI)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const lastReportScopeRef = useRef<string>('');
 
   // Load existing report or initialize default records
   useEffect(() => {
@@ -231,15 +247,36 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
     const targetClass = storageService.getClassById(selectedClassId);
     if (!targetClass) return;
 
+    const scopeKey = `${selectedClassId}_${reportDate}_${selectedSession}`;
+    const isScopeChanged = lastReportScopeRef.current !== scopeKey;
+    lastReportScopeRef.current = scopeKey;
+
     const classStudents = storageService.getStudentsByClass(selectedClassId).filter(s => s.status === 'active' || !s.status);
     const existing = storageService.getReportByDateAndClass(reportDate, selectedClassId, selectedSession);
 
+    if (isScopeChanged) {
+      setHasUnsavedChanges(false);
+      setValidationError(null);
+      setSyncWarning(null);
+    }
+
     if (existing) {
       setExistingReport(existing);
+
+      const isLockedOrApproved =
+        existing.status === 'LOCKED' ||
+        (existing.status as string) === 'locked' ||
+        existing.status === 'APPROVED';
+
+      // Không ghi đè dữ liệu GVCN đang chỉnh sửa dở trong nền trừ khi đổi lớp/ngày/buổi hoặc báo cáo đã duyệt/khóa
+      if (!isScopeChanged && hasUnsavedChanges && !isLockedOrApproved) {
+        return;
+      }
+
       setReportNotes(existing.notes || '');
 
       const recordMap = new Map<string, AttendanceRecord>();
-      existing.records.forEach(r => recordMap.set(r.studentId, r));
+      (existing.records || []).forEach(r => recordMap.set(r.studentId, r));
 
       const merged: AttendanceRecord[] = classStudents.map(stu => {
         if (recordMap.has(stu.id)) {
@@ -265,6 +302,10 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
       setRecords(merged);
 
+      if (!isScopeChanged && currentStep === 'submission_success') {
+        return;
+      }
+
       // Check if this was a full-attendance report or has absences
       const hasAnyAbsence = existing.absentCount > 0 || existing.lateCount > 0;
       if (hasAnyAbsence) {
@@ -274,6 +315,9 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
       }
     } else {
       setExistingReport(null);
+      if (!isScopeChanged && hasUnsavedChanges) {
+        return;
+      }
       setReportNotes('');
 
       // Check for local draft (Mục XLIII: Tự động lưu bản nháp)
@@ -356,7 +400,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
   // MỤC VIII & IX: CHỌN "LỚP ĐỦ SĨ SỐ"
   const handleChooseFullClass = () => {
-    if (isLocked) return;
+    if (isLocked || isApproved) return;
     // Set all records to PRESENT
     setRecords(prev =>
       prev.map(r => ({
@@ -376,13 +420,13 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
   // MỤC X: CHỌN "CÓ HỌC SINH VẮNG / THAY ĐỔI"
   const handleChooseHasAbsent = () => {
-    if (isLocked) return;
+    if (isLocked || isApproved) return;
     setCurrentStep('has_absent_list');
   };
 
   // Open Edit Sheet for a student (Mục XIV)
   const handleOpenEditStudent = (stu: Student) => {
-    if (isLocked) return;
+    if (isLocked || isApproved) return;
     const existingRec = records.find(r => r.studentId === stu.id);
     setEditingStudent(stu);
     setEditStatus(existingRec?.status || 'PRESENT');
@@ -424,6 +468,10 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
   // Submit report to TPT (Mục XXIX, XLV: Chống bấm gửi nhiều lần với Idempotent logic)
   const handleSubmitAttendanceReport = async () => {
     if (isSubmitting) return; // Prevent double click
+    if (isLocked || isApproved) {
+      setValidationError('Báo cáo đã được Tổng phụ trách duyệt hoặc khóa, không thể chỉnh sửa hoặc gửi lại.');
+      return;
+    }
     if (summary.validationError) {
       setValidationError(summary.validationError);
       return;
@@ -435,15 +483,17 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
     setIsSubmitting(true);
     setValidationError(null);
+    setSyncWarning(null);
 
     try {
-      const now = new Date();
-      const pad = (n: number) => String(n).padStart(2, '0');
-      const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      const timeStr = getVietnamTimeString();
       const timestamp = `${reportDate} ${timeStr}`;
+      const isoNow = new Date().toISOString();
 
       const reportId = `rep_${currentClass.id}_${reportDate}_${selectedSession}`;
-      const isRevisionResubmit = existingReport?.status === 'REVISION_REQUIRED';
+      const isRevisionResubmit =
+        existingReport?.status === 'REVISION_REQUIRED' ||
+        (existingReport?.status as string) === 'needs_revision';
 
       // Tính toán quá hạn nộp báo cáo (Mục XII, LXXXVII, Test 5)
       const isMorning = selectedSession === 'MORNING';
@@ -513,10 +563,15 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         revisionHistory: existingReport?.revisionHistory,
         notes: reportNotes,
         records: records,
-        updatedAt: timestamp,
+        updatedAt: isoNow,
       };
 
-      storageService.saveReport(newReport);
+      const saveRes = await storageService.saveReportAsync(newReport);
+      if (!saveRes.remoteSynced && !saveRes.serverSynced) {
+        setSyncWarning('Báo cáo đã lưu trên thiết bị nhưng chưa gửi được lên máy chủ. Hệ thống sẽ tự động đồng bộ lại khi có mạng.');
+      } else if (!saveRes.remoteSynced) {
+        setSyncWarning('Báo cáo đã gửi lên máy chủ trường, nhưng đồng bộ đám mây tạm gián đoạn. Tổng phụ trách vẫn có thể kiểm tra bình thường.');
+      }
 
       // Thông báo cho Quản trị viên / Tổng phụ trách (Mục XXVI)
       if (settings.notifyAdminOnSubmission ?? true) {
@@ -580,7 +635,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
       const isChanged = s !== 'PRESENT';
 
       if (filterType === 'boarding' && stu.boardingType !== 'BOARDING') return false;
-      if (filterType === 'non_boarding' && stu.boardingType !== 'NON_BOARDING') return false;
+      if (filterType === 'non_boarding' && stu.boardingType === 'BOARDING') return false;
       if (filterType === 'changed' && !isChanged) return false;
       if (filterType === 'absent' && !isAbsent) return false;
 
@@ -673,6 +728,24 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         </div>
       </div>
 
+      {/* Chọn lớp nhanh nếu là TPT/BGH đang vào trang báo cáo */}
+      {isAdmin && !isTeacher && allClasses.length > 0 && (
+        <div className="bg-white rounded-xl p-3 border border-slate-200 flex items-center justify-between gap-3">
+          <label className="text-xs font-bold text-slate-700 whitespace-nowrap">Chọn lớp báo cáo:</label>
+          <select
+            value={selectedClassId}
+            onChange={(e) => setSelectedClassId(e.target.value)}
+            className="text-xs font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5"
+          >
+            {allClasses.map(c => (
+              <option key={c.id} value={c.id}>
+                Lớp {c.name} (Khối {c.grade})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {/* NÚT LỰA CHỌN BUỔI SÁNG, BUỔI CHIỀU VÀ TỔNG QUAN CẢ NGÀY */}
       <TeacherSessionSelector
         activeMode={activeSessionMode}
@@ -690,6 +763,39 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         afternoonRequired={daySchedule.afternoon.required}
       />
 
+      {/* Banner trạng thái báo cáo khi đã gửi / đã duyệt / đã khóa */}
+      {activeSessionMode !== 'FULL_DAY' && existingReport && (isPending || isApproved || isLocked) && currentStep !== 'submission_success' && (
+        <div className={`rounded-2xl p-3.5 border text-xs flex items-start gap-2.5 ${
+          isLocked
+            ? 'bg-blue-50 border-blue-300 text-blue-950'
+            : isApproved
+            ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+            : 'bg-amber-50 border-amber-300 text-amber-950'
+        }`}>
+          {isLocked ? (
+            <Lock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+          ) : isApproved ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+          ) : (
+            <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          )}
+          <div className="space-y-0.5">
+            <div className="font-extrabold">
+              {isLocked
+                ? 'Báo cáo đã được khóa sổ — không thể chỉnh sửa.'
+                : isApproved
+                ? `Báo cáo đã được ${existingReport.approvedBy || 'Tổng phụ trách'} duyệt chính thức${existingReport.approvedAt ? ` lúc ${existingReport.approvedAt}` : ''}.`
+                : `Báo cáo đã gửi lúc ${existingReport.submittedAt || '--'} và đang chờ Tổng phụ trách duyệt.`}
+            </div>
+            {(isLocked || isApproved) && (
+              <p className="text-[11px] opacity-85">
+                Nếu cần điều chỉnh số liệu, vui lòng liên hệ Tổng phụ trách để yêu cầu mở khóa hoặc gửi lại.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 3. LỰA CHỌN TỔNG QUAN CẢ NGÀY */}
       {activeSessionMode === 'FULL_DAY' && (
         <div className="space-y-3 animate-in fade-in duration-200">
@@ -700,7 +806,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
             afternoonReport={storageService.getReportByDateAndClass(reportDate, currentClass.id, 'AFTERNOON') || null}
             totalStudents={studentsInClass.length}
             boardingTotal={studentsInClass.filter(s => s.boardingType === 'BOARDING').length}
-            nonBoardingTotal={studentsInClass.filter(s => s.boardingType === 'NON_BOARDING').length}
+            nonBoardingTotal={studentsInClass.filter(s => s.boardingType !== 'BOARDING').length}
             onSelectSession={(sess) => setActiveSessionMode(sess as TeacherSessionMode)}
           />
         </div>
@@ -812,7 +918,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
             {/* LỰA CHỌN 1: LỚP ĐỦ SĨ SỐ (Chỉ mất 3 thao tác) */}
             <button
               type="button"
-              disabled={isLocked || studentsInClass.length === 0}
+              disabled={isLocked || isApproved || studentsInClass.length === 0}
               onClick={handleChooseFullClass}
               className="w-full p-4 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-2xl text-left shadow-md flex items-center justify-between cursor-pointer transition-all disabled:opacity-50"
             >
@@ -833,7 +939,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
             {/* LỰA CHỌN 2: CÓ HỌC SINH VẮNG / THAY ĐỔI */}
             <button
               type="button"
-              disabled={isLocked || studentsInClass.length === 0}
+              disabled={isLocked || isApproved || studentsInClass.length === 0}
               onClick={handleChooseHasAbsent}
               className="w-full p-4 bg-white hover:bg-slate-50 border-2 border-slate-300 active:scale-98 text-slate-900 rounded-2xl text-left shadow-xs flex items-center justify-between cursor-pointer transition-all disabled:opacity-50"
             >
@@ -944,7 +1050,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
             <button
               type="button"
-              disabled={!isConfirmedByTeacher || isSubmitting}
+              disabled={!isConfirmedByTeacher || isSubmitting || isLocked || isApproved}
               onClick={handleSubmitAttendanceReport}
               className="w-2/3 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
             >
@@ -1285,7 +1391,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
               <button
                 type="button"
-                disabled={!isConfirmedByTeacher || isSubmitting}
+                disabled={!isConfirmedByTeacher || isSubmitting || isLocked || isApproved}
                 onClick={handleSubmitAttendanceReport}
                 className="w-2/3 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
                 title="Xác nhận và gửi báo cáo cho Tổng Phụ trách Đội"
@@ -1508,7 +1614,7 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
 
             <button
               type="button"
-              disabled={!isConfirmedByTeacher || isSubmitting}
+              disabled={!isConfirmedByTeacher || isSubmitting || isLocked || isApproved}
               onClick={handleSubmitAttendanceReport}
               className="w-2/3 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
               title="Xác nhận và gửi báo cáo cho Tổng Phụ trách Đội"
@@ -1548,10 +1654,33 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
               Báo cáo sĩ số lớp <strong>{currentClass.name}</strong> đã được gửi đến Tổng phụ trách lúc <strong>{existingReport.submittedAt}</strong>.
             </p>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-2">
-              <Clock className="w-3.5 h-3.5" />
-              <span>TRẠNG THÁI: ĐANG CHỜ DUYỆT</span>
+            <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border mt-2 ${
+              isApproved
+                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                : isLocked
+                ? 'bg-blue-100 text-blue-900 border-blue-300'
+                : 'bg-amber-100 text-amber-900 border-amber-300'
+            }`}>
+              {isApproved ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : isLocked ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : (
+                <Clock className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isApproved
+                  ? 'TRẠNG THÁI: ĐÃ ĐƯỢC DUYỆT'
+                  : isLocked
+                  ? 'TRẠNG THÁI: ĐÃ KHÓA SỔ'
+                  : 'TRẠNG THÁI: ĐANG CHỜ DUYỆT'}
+              </span>
             </div>
+            {syncWarning && (
+              <div className="mt-3 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 text-left">
+                {syncWarning}
+              </div>
+            )}
           </div>
 
           {/* Tóm tắt */}

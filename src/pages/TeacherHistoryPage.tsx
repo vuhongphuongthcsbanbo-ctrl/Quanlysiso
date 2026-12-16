@@ -173,12 +173,12 @@ export const TeacherHistoryPage: React.FC<TeacherHistoryPageProps> = ({
             {/* Absent Students List */}
             <div className="space-y-1.5 text-xs">
               <div className="font-bold text-slate-700 uppercase text-[11px]">Học sinh vắng / đi muộn:</div>
-              {viewingReport.records.filter(r => (r.status as string).toUpperCase() !== 'PRESENT').length === 0 ? (
+              {(viewingReport.records || []).filter(r => (r.status as string).toUpperCase() !== 'PRESENT').length === 0 ? (
                 <div className="p-2 bg-emerald-50 rounded-lg text-emerald-800 text-[11px] font-bold">
                   Lớp đủ sĩ số, không có học sinh vắng.
                 </div>
               ) : (
-                viewingReport.records
+                (viewingReport.records || [])
                   .filter(r => (r.status as string).toUpperCase() !== 'PRESENT')
                   .map(s => (
                     <div key={s.studentId} className="bg-rose-50 p-2 rounded-lg border border-rose-200 text-[11px]">

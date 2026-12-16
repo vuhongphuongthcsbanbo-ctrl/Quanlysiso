@@ -13,6 +13,7 @@ import { storageService } from './storageService';
 import { attendanceService } from './attendanceService';
 import { calculateAttendanceRate, calculatePercentage, filterApprovedReports } from './reportCalculationService';
 import { formatVietnameseDate, getTodayDateString } from '../utils/formatters';
+import { normalizeClassKey } from '../utils/vietnamTime';
 
 export interface DailyClassRow {
   stt: number;
@@ -95,13 +96,13 @@ class DailyReportService {
   ) {
     const normSession = normalizeSession(session);
     const classes = storageService.getClasses().filter(c => c.isActive);
-    const allStudents = storageService.getStudents().filter(s => s.status === 'active');
+    const allStudents = storageService.getStudents().filter(s => s.status === 'active' || !s.status);
     const settings = storageService.getSettings();
     const reports = storageService.getReportsByDate(date, normSession);
     const savedOfficial = storageService.getDailyOfficialReport(date, normSession);
 
     const reportMap = new Map<string, AttendanceReport>();
-    reports.forEach(r => reportMap.set(r.classId, r));
+    reports.forEach(r => reportMap.set(normalizeClassKey(r.classId || r.className), r));
 
     let totalStudentsRoster = allStudents.length;
     let confirmedStudents = 0;
@@ -117,7 +118,7 @@ class DailyReportService {
     let boardingPresent = 0;
     let boardingAbsent = 0;
 
-    let nonBoardingTotalRoster = allStudents.filter(s => s.boardingType === 'NON_BOARDING').length;
+    let nonBoardingTotalRoster = allStudents.filter(s => s.boardingType !== 'BOARDING').length;
     let nonBoardingConfirmed = 0;
     let nonBoardingPresent = 0;
     let nonBoardingAbsent = 0;
@@ -132,7 +133,7 @@ class DailyReportService {
 
     // Construct 20 class rows
     classes.forEach((cls, idx) => {
-      const rep = reportMap.get(cls.id);
+      const rep = reportMap.get(normalizeClassKey(cls.id || cls.name));
       const isApproved =
         !!rep && (rep.status === 'APPROVED' || rep.status === 'LOCKED' || (rep.status as string) === 'locked');
       const isPending = !!rep && (rep.status === 'PENDING_APPROVAL' || (rep.status as string) === 'submitted');
@@ -178,9 +179,11 @@ class DailyReportService {
       }
 
       // Class-specific active student count
-      const clsStudents = allStudents.filter(s => s.classId === cls.id || s.className === cls.name);
+      const clsStudents = allStudents.filter(
+        s => normalizeClassKey(s.classId || s.className) === normalizeClassKey(cls.id || cls.name)
+      );
       const clsBoardingTotal = rep?.boardingTotal ?? clsStudents.filter(s => s.boardingType === 'BOARDING').length;
-      const clsNonBoardingTotal = rep?.nonBoardingTotal ?? clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length;
+      const clsNonBoardingTotal = rep?.nonBoardingTotal ?? clsStudents.filter(s => s.boardingType !== 'BOARDING').length;
       const clsTotalStudents = rep?.totalStudents ?? clsStudents.length;
       const clsNbPresent = rep?.nonBoardingPresent ?? rep?.dayPresent ?? 0;
 

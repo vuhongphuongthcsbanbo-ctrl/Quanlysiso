@@ -11,6 +11,7 @@ import {
   normalizeSession,
   normalizePeriodSession,
 } from '../types';
+import { normalizeClassKey, parseReportTimestamp } from '../utils/vietnamTime';
 
 const rawUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || 'https://mqegeosjfggffvbuclgv.supabase.co';
 export const SUPABASE_URL = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
@@ -426,12 +427,9 @@ class SupabaseService {
         }
       }
 
-      // 3. Đồng bộ Báo cáo điểm danh
+      // 3. Đồng bộ Báo cáo điểm danh (Không bao giờ xóa toàn bộ dữ liệu trên Supabase khi trình duyệt cục bộ trống)
       const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
       const reports: AttendanceReport[] = rawReports ? JSON.parse(rawReports) : [];
-      if (reports.length === 0) {
-        await supabase.from('attendance_reports').delete().neq('id', 'keep_none');
-      }
       if (reports.length > 0) {
         const rows = reports.map(r => ({
           id: r.id,
@@ -751,9 +749,31 @@ class SupabaseService {
       }
 
       // 3. Lấy báo cáo điểm danh (Hợp nhất thay vì ghi đè để không làm mất báo cáo mới lưu cục bộ)
-      const { data: repData, error: repErr } = await supabase.from('attendance_reports').select('raw_data');
+      const { data: repData, error: repErr } = await supabase
+        .from('attendance_reports')
+        .select('id, status, submitted_at, submitted_by, approved_at, approved_by, notes, raw_data, updated_at');
       if (!repErr && repData && repData.length > 0) {
-        let remoteReports = repData.map(r => r.raw_data).filter(Boolean);
+        let remoteReports = repData
+          .map(row => {
+            if (!row.raw_data) return null;
+            const rawRep = row.raw_data as AttendanceReport;
+            // Sử dụng row.updated_at làm mốc chuẩn nếu raw_data.updatedAt cũ hơn hoặc thiếu múi giờ
+            const rawTs = parseReportTimestamp(rawRep.updatedAt);
+            const rowTs = parseReportTimestamp(row.updated_at);
+            const bestUpdatedAt = rowTs > rawTs ? row.updated_at : (rawRep.updatedAt || row.updated_at);
+            return {
+              ...rawRep,
+              status: (row.status || rawRep.status) as AttendanceReport['status'],
+              submittedAt: row.submitted_at || rawRep.submittedAt,
+              submittedBy: row.submitted_by || rawRep.submittedBy,
+              approvedAt: row.approved_at || rawRep.approvedAt,
+              approvedBy: row.approved_by || rawRep.approvedBy,
+              notes: row.notes !== null && row.notes !== undefined ? row.notes : rawRep.notes,
+              updatedAt: bestUpdatedAt,
+            } as AttendanceReport;
+          })
+          .filter(Boolean) as AttendanceReport[];
+
         remoteReports = remoteReports.map(r => {
           if (r.records && Array.isArray(r.records)) {
             const initialLen = r.records.length;
@@ -786,15 +806,7 @@ class SupabaseService {
           const mergedMap = new Map<string, AttendanceReport>();
 
           const getKey = (rep: AttendanceReport) =>
-            `${rep.date}_${(rep.classId || rep.className || '').toLowerCase()}_${normalizeSession(rep.session)}`;
-          const statusRank = (s?: string) => {
-            const up = String(s || '').toUpperCase();
-            if (up === 'LOCKED') return 5;
-            if (up === 'APPROVED') return 4;
-            if (up === 'PENDING_APPROVAL' || up === 'SUBMITTED') return 3;
-            if (up === 'REVISION_REQUIRED' || up === 'NEEDS_REVISION') return 2;
-            return 1;
-          };
+            `${rep.date}_${normalizeClassKey(rep.classId || rep.className)}_${normalizeSession(rep.session)}`;
 
           for (const lr of localReports) {
             mergedMap.set(getKey(lr), lr);
@@ -805,9 +817,9 @@ class SupabaseService {
             if (!existing) {
               mergedMap.set(k, rr);
             } else {
-              const localTime = Date.parse(existing.updatedAt || '') || 0;
-              const remoteTime = Date.parse(rr.updatedAt || '') || 0;
-              if (remoteTime > localTime || (remoteTime === localTime && statusRank(rr.status) > statusRank(existing.status))) {
+              const localTime = parseReportTimestamp(existing.updatedAt);
+              const remoteTime = parseReportTimestamp(rr.updatedAt);
+              if (remoteTime >= localTime) {
                 mergedMap.set(k, rr);
               }
             }
@@ -964,6 +976,8 @@ class SupabaseService {
         // ignore
       }
 
+      window.dispatchEvent(new CustomEvent('thcs_banbo_users_changed'));
+      window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
       return { success: true, message: 'Đã tải dữ liệu mới nhất từ Supabase về hệ thống!' };
     } catch (err: any) {
@@ -1118,36 +1132,51 @@ class SupabaseService {
   /**
    * Lưu nhanh một báo cáo sĩ số lên Supabase
    */
-  public async saveReportToSupabase(report: AttendanceReport) {
+  public async saveReportToSupabase(
+    report: AttendanceReport
+  ): Promise<{ success: boolean; error?: string }> {
     try {
-      await supabase.from('attendance_reports').upsert({
-        id: report.id,
-        date: report.date,
-        session: report.session || 'MORNING',
-        class_id: report.classId,
-        class_name: report.className,
-        grade: report.grade || 6,
-        teacher_id: report.teacherId || '',
-        teacher_name: report.teacherName || '',
-        total_students: report.totalStudents || 0,
-        present_count: report.presentCount || 0,
-        absent_count: report.absentCount || 0,
-        absent_with_permission: report.excusedAbsentCount || 0,
-        absent_without_permission: report.unexcusedAbsentCount || 0,
-        present_boarding_count: report.boardingPresent || 0,
-        absent_boarding_count: report.boardingAbsent || 0,
-        status: report.status || 'APPROVED',
-        submitted_at: report.submittedAt || null,
-        submitted_by: report.submittedBy || '',
-        approved_at: report.approvedAt || null,
-        approved_by: report.approvedBy || '',
-        notes: report.notes || '',
-        records: report.records || [],
-        raw_data: report,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'id' });
-    } catch (err) {
+      const updatedIso =
+        report.updatedAt && /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(report.updatedAt)
+          ? report.updatedAt
+          : new Date().toISOString();
+      const { error } = await supabase.from('attendance_reports').upsert(
+        {
+          id: report.id,
+          date: report.date,
+          session: normalizeSession(report.session) || 'MORNING',
+          class_id: report.classId,
+          class_name: report.className,
+          grade: report.grade || 6,
+          teacher_id: report.teacherId || '',
+          teacher_name: report.teacherName || '',
+          total_students: report.totalStudents || 0,
+          present_count: report.presentCount || 0,
+          absent_count: report.absentCount || 0,
+          absent_with_permission: report.excusedAbsentCount || 0,
+          absent_without_permission: report.unexcusedAbsentCount || 0,
+          present_boarding_count: report.boardingPresent || 0,
+          absent_boarding_count: report.boardingAbsent || 0,
+          status: report.status || 'PENDING_APPROVAL',
+          submitted_at: report.submittedAt || null,
+          submitted_by: report.submittedBy || '',
+          approved_at: report.approvedAt || null,
+          approved_by: report.approvedBy || '',
+          notes: report.notes || '',
+          records: report.records || [],
+          raw_data: { ...report, updatedAt: updatedIso },
+          updated_at: updatedIso,
+        },
+        { onConflict: 'id' }
+      );
+      if (error) {
+        console.warn('Lưu Supabase không thành công:', error.message);
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    } catch (err: any) {
       console.warn('Lưu Supabase nền không thành công:', err);
+      return { success: false, error: err?.message || 'Lỗi kết nối Supabase' };
     }
   }
 
@@ -1231,12 +1260,32 @@ class SupabaseService {
           { event: '*', schema: 'public', table: 'attendance_reports' },
           (payload) => {
             if (payload.new && (payload.new as any).raw_data) {
-              const updatedReport: AttendanceReport = (payload.new as any).raw_data;
+              const row = payload.new as any;
+              const rawRep: AttendanceReport = row.raw_data;
+              const rowTs = parseReportTimestamp(row.updated_at);
+              const rawTs = parseReportTimestamp(rawRep.updatedAt);
+              const updatedReport: AttendanceReport = {
+                ...rawRep,
+                status: (row.status || rawRep.status) as AttendanceReport['status'],
+                submittedAt: row.submitted_at || rawRep.submittedAt,
+                submittedBy: row.submitted_by || rawRep.submittedBy,
+                approvedAt: row.approved_at || rawRep.approvedAt,
+                approvedBy: row.approved_by || rawRep.approvedBy,
+                updatedAt: rowTs > rawTs ? row.updated_at : rawRep.updatedAt,
+              };
               const raw = localStorage.getItem(STORAGE_KEYS.REPORTS);
-              let reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
-              const idx = reports.findIndex(r => r.id === updatedReport.id);
+              const reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
+              const targetKey = `${updatedReport.date}_${normalizeClassKey(updatedReport.classId || updatedReport.className)}_${normalizeSession(updatedReport.session)}`;
+              const idx = reports.findIndex(
+                r =>
+                  r.id === updatedReport.id ||
+                  `${r.date}_${normalizeClassKey(r.classId || r.className)}_${normalizeSession(r.session)}` === targetKey
+              );
               if (idx >= 0) {
-                reports[idx] = updatedReport;
+                const existingTs = parseReportTimestamp(reports[idx].updatedAt);
+                if (parseReportTimestamp(updatedReport.updatedAt) >= existingTs) {
+                  reports[idx] = updatedReport;
+                }
               } else {
                 reports.push(updatedReport);
               }

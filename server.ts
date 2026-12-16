@@ -33,6 +33,28 @@ function ensureDataDir() {
   }
 }
 
+function normalizeServerClassKey(classIdOrName?: string): string {
+  if (!classIdOrName) return '';
+  return String(classIdOrName).trim().toLowerCase().replace(/^cls_/, '');
+}
+
+function parseServerReportTimestamp(ts?: string | null): number {
+  if (!ts) return 0;
+  const trimmed = String(ts).trim();
+  if (!trimmed) return 0;
+  if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?(?:\.\d+)?$/);
+  if (m) {
+    const parsed = Date.parse(`${m[1]}T${m[2]}:${m[3] || '00'}+07:00`);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  const fallback = Date.parse(trimmed);
+  return Number.isNaN(fallback) ? 0 : fallback;
+}
+
 function readReportsStore(): ServerReportsStore {
   try {
     ensureDataDir();
@@ -311,25 +333,35 @@ app.post('/api/reports/attendance-sync', (req, res) => {
     return;
   }
   const store = readReportsStore();
+  let updatedCount = 0;
   for (const item of incoming) {
-    if (!item || !item.date || !item.classId) continue;
+    if (!item || !item.date || (!item.classId && !item.className)) continue;
     const normSess = normalizeServerSession(item.session);
+    const normClass = normalizeServerClassKey(item.classId || item.className);
     const normalized = { ...item, session: normSess };
     const idx = store.attendanceReports.findIndex(
       (r) =>
         r.id === normalized.id ||
         (r.date === normalized.date &&
-          (r.classId === normalized.classId || r.className === normalized.className) &&
+          normalizeServerClassKey(r.classId || r.className) === normClass &&
           normalizeServerSession(r.session) === normSess)
     );
     if (idx >= 0) {
-      store.attendanceReports[idx] = normalized;
+      const existingTs = parseServerReportTimestamp(store.attendanceReports[idx].updatedAt);
+      const incomingTs = parseServerReportTimestamp(normalized.updatedAt);
+      if (incomingTs >= existingTs) {
+        store.attendanceReports[idx] = normalized;
+        updatedCount++;
+      }
     } else {
       store.attendanceReports.push(normalized);
+      updatedCount++;
     }
   }
-  writeReportsStore(store);
-  res.json({ success: true, count: store.attendanceReports.length });
+  if (updatedCount > 0) {
+    writeReportsStore(store);
+  }
+  res.json({ success: true, count: store.attendanceReports.length, updatedCount });
 });
 
 // 8. Lưu và quản lý sổ tỉ lệ chuyên cần từng buổi (SessionAttendanceRateRecord)
