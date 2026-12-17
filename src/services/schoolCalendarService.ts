@@ -5,7 +5,7 @@ import {
   SessionType,
   normalizeSession,
 } from '../types';
-import { STORAGE_KEYS } from './storageService';
+import { STORAGE_KEYS, safeLocalStorageSet } from './storageService';
 import { DEFAULT_SETTINGS } from '../config/constants';
 
 const INITIAL_CALENDAR_DAYS: SchoolCalendarDay[] = [
@@ -91,7 +91,7 @@ class SchoolCalendarService {
       if (raw) {
         return JSON.parse(raw);
       }
-      localStorage.setItem(this.getStorageKey(), JSON.stringify(INITIAL_CALENDAR_DAYS));
+      safeLocalStorageSet(this.getStorageKey(), JSON.stringify(INITIAL_CALENDAR_DAYS));
       return INITIAL_CALENDAR_DAYS;
     } catch {
       return INITIAL_CALENDAR_DAYS;
@@ -112,7 +112,7 @@ class SchoolCalendarService {
       } else {
         list.push({ ...day, createdAt: new Date().toISOString() });
       }
-      localStorage.setItem(this.getStorageKey(), JSON.stringify(list));
+      safeLocalStorageSet(this.getStorageKey(), JSON.stringify(list));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_calendar_updated', { detail: day }));
       }
@@ -125,7 +125,7 @@ class SchoolCalendarService {
   public deleteCalendarDay(date: string): boolean {
     try {
       const list = this.getCalendarDays().filter(d => d.date !== date);
-      localStorage.setItem(this.getStorageKey(), JSON.stringify(list));
+      safeLocalStorageSet(this.getStorageKey(), JSON.stringify(list));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_calendar_updated', { detail: { date, deleted: true } }));
       }

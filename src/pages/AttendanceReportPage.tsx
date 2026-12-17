@@ -268,8 +268,8 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
         (existing.status as string) === 'locked' ||
         existing.status === 'APPROVED';
 
-      // Không ghi đè dữ liệu GVCN đang chỉnh sửa dở trong nền trừ khi đổi lớp/ngày/buổi hoặc báo cáo đã duyệt/khóa
-      if (!isScopeChanged && hasUnsavedChanges && !isLockedOrApproved) {
+      // Không ghi đè dữ liệu GVCN đang chỉnh sửa dở hoặc đang ở bước xác nhận/gửi báo cáo trừ khi đổi lớp/ngày/buổi hoặc báo cáo đã duyệt/khóa
+      if (!isScopeChanged && (hasUnsavedChanges || currentStep !== 'mode_selector') && !isLockedOrApproved) {
         return;
       }
 
@@ -315,18 +315,47 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
       }
     } else {
       setExistingReport(null);
-      if (!isScopeChanged && hasUnsavedChanges) {
+      if (!isScopeChanged && (hasUnsavedChanges || currentStep !== 'mode_selector')) {
         return;
       }
       setReportNotes('');
 
-      // Check for local draft (Mục XLIII: Tự động lưu bản nháp)
+      // Check for local draft (Mục XLIII: Tự động lưu bản nháp - hỗ trợ bản nháp nén nhẹ)
       const draft = draftService.getDraft(targetClass.id, reportDate, selectedSession);
-      if (draft && draft.records && draft.records.length > 0) {
-        const validDraftRecords = draft.records.filter(r => classStudents.some(cs => cs.id === r.studentId));
-        setRecords(validDraftRecords);
+      if (draft && ((draft.records && draft.records.length > 0) || (draft.notes && draft.notes.trim().length > 0))) {
+        const draftRecordMap = new Map<string, AttendanceRecord>();
+        (draft.records || []).forEach(r => {
+          if (classStudents.some(cs => cs.id === r.studentId)) {
+            draftRecordMap.set(r.studentId, r);
+          }
+        });
+
+        const mergedDraft: AttendanceRecord[] = classStudents.map(stu => {
+          if (draftRecordMap.has(stu.id)) {
+            return draftRecordMap.get(stu.id)!;
+          }
+          return {
+            id: `rec_${stu.id}_${Date.now()}`,
+            reportId: `rep_${targetClass.id}_${reportDate}_${selectedSession}`,
+            studentId: stu.id,
+            studentName: stu.fullName,
+            studentCode: stu.code,
+            classId: targetClass.id,
+            className: targetClass.name,
+            grade: targetClass.grade,
+            date: reportDate,
+            session: selectedSession,
+            boardingType: stu.boardingType,
+            status: 'PRESENT',
+            hasBoardingMeal: stu.boardingType === 'BOARDING',
+            updatedAt: new Date().toISOString(),
+          };
+        });
+
+        setRecords(mergedDraft);
         setReportNotes(draft.notes || '');
-        setCurrentStep('has_absent_list');
+        const hasNonPresentInDraft = mergedDraft.some(r => String(r.status || 'PRESENT').toUpperCase() !== 'PRESENT');
+        setCurrentStep(hasNonPresentInDraft ? 'has_absent_list' : 'mode_selector');
       } else {
         // MỤC I: Mặc định TẤT CẢ HỌC SINH = CÓ MẶT
         const initial: AttendanceRecord[] = classStudents.map(stu => ({
@@ -450,7 +479,11 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
             ...r,
             status: editStatus,
             absenceType: editStatus === 'ABSENT_EXCUSED' ? 'excused' : editStatus === 'ABSENT_UNEXCUSED' ? 'unexcused' : undefined,
-            reason: isAbsent ? finalReason : editStatus === 'LATE' || editStatus === 'EARLY_LEAVE' ? editReason : undefined,
+            reason: isAbsent
+              ? finalReason
+              : editStatus === 'LATE' || editStatus === 'EARLY_LEAVE' || editStatus === 'OTHER'
+              ? (editCustomReason.trim() || undefined)
+              : undefined,
             reasonDetail: editCustomReason,
             note: editNote,
             hasBoardingMeal: r.boardingType === 'BOARDING' && !isAbsent,
@@ -567,60 +600,88 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
       };
 
       const saveRes = await storageService.saveReportAsync(newReport);
+      if (!saveRes.success) {
+        setValidationError(
+          saveRes.error
+            ? `Không thể lưu và gửi báo cáo: ${saveRes.error}`
+            : 'Không thể lưu và gửi báo cáo lên máy chủ. Vui lòng kiểm tra kết nối và thử lại.'
+        );
+        return;
+      }
+
       if (!saveRes.remoteSynced && !saveRes.serverSynced) {
         setSyncWarning('Báo cáo đã lưu trên thiết bị nhưng chưa gửi được lên máy chủ. Hệ thống sẽ tự động đồng bộ lại khi có mạng.');
       } else if (!saveRes.remoteSynced) {
         setSyncWarning('Báo cáo đã gửi lên máy chủ trường, nhưng đồng bộ đám mây tạm gián đoạn. Tổng phụ trách vẫn có thể kiểm tra bình thường.');
+      } else if (saveRes.localSaved === false) {
+        setSyncWarning('Báo cáo đã gửi thành công tới Tổng phụ trách và máy chủ (bộ nhớ trình duyệt trên thiết bị đang đầy).');
       }
 
-      // Thông báo cho Quản trị viên / Tổng phụ trách (Mục XXVI)
+      // Thông báo cho Quản trị viên / Tổng phụ trách (Mục XXVI) - không để lỗi phụ chặn kết quả gửi
       if (settings.notifyAdminOnSubmission ?? true) {
-        notificationService.createNotification({
-          recipientUserId: 'ADMIN_ALL',
-          recipientRole: 'admin_tpt',
-          type: isRevisionResubmit ? 'ATTENDANCE_RESUBMITTED' : 'ATTENDANCE_SUBMITTED',
-          priority: isLate ? 'HIGH' : 'NORMAL',
-          title: isRevisionResubmit
-            ? `LỚP ${newReport.className} ĐÃ GỬI LẠI BÁO CÁO (${sessionLabel.toUpperCase()})`
-            : `BÁO CÁO SĨ SỐ MỚI - LỚP ${newReport.className} (${sessionLabel.toUpperCase()})`,
-          message: isRevisionResubmit
-            ? `Lớp ${newReport.className} đã gửi lại báo cáo sĩ số ${sessionLabel} sau chỉnh sửa (Có mặt: ${newReport.presentCount}/${newReport.totalStudents}).`
-            : `Lớp ${newReport.className} vừa gửi báo cáo sĩ số ${sessionLabel}${isLate ? ` (Muộn ${lateMins} phút)` : ''}.`,
-          classId: currentClass.id,
-          className: currentClass.name,
-          reportId: reportId,
-          date: reportDate,
-          session: selectedSession,
-          actionUrl: 'dashboard',
-          createdBy: currentUser?.name || 'GVCN',
-          deduplicationKey: `${reportDate}_${currentClass.id}_${selectedSession}_SUBMIT_${Date.now()}`,
-          metadata: {
-            isLateSubmission: isLate,
-            lateByMinutes: lateMins,
-            teacherName: currentUser?.name || 'GVCN',
-          },
-        });
+        try {
+          notificationService.createNotification({
+            recipientUserId: 'ADMIN_ALL',
+            recipientRole: 'admin_tpt',
+            type: isRevisionResubmit ? 'ATTENDANCE_RESUBMITTED' : 'ATTENDANCE_SUBMITTED',
+            priority: isLate ? 'HIGH' : 'NORMAL',
+            title: isRevisionResubmit
+              ? `LỚP ${newReport.className} ĐÃ GỬI LẠI BÁO CÁO (${sessionLabel.toUpperCase()})`
+              : `BÁO CÁO SĨ SỐ MỚI - LỚP ${newReport.className} (${sessionLabel.toUpperCase()})`,
+            message: isRevisionResubmit
+              ? `Lớp ${newReport.className} đã gửi lại báo cáo sĩ số ${sessionLabel} sau chỉnh sửa (Có mặt: ${newReport.presentCount}/${newReport.totalStudents}).`
+              : `Lớp ${newReport.className} vừa gửi báo cáo sĩ số ${sessionLabel}${isLate ? ` (Muộn ${lateMins} phút)` : ''}.`,
+            classId: currentClass.id,
+            className: currentClass.name,
+            reportId: reportId,
+            date: reportDate,
+            session: selectedSession,
+            actionUrl: 'dashboard',
+            createdBy: currentUser?.name || 'GVCN',
+            deduplicationKey: `${reportDate}_${currentClass.id}_${selectedSession}_SUBMIT_${Date.now()}`,
+            metadata: {
+              isLateSubmission: isLate,
+              lateByMinutes: lateMins,
+              teacherName: currentUser?.name || 'GVCN',
+            },
+          });
+        } catch (notifErr) {
+          console.warn('[AttendanceReportPage] Không thể lưu thông báo cục bộ:', notifErr);
+        }
       }
 
-      // Audit Log (Mục LIX)
-      storageService.addAuditLog(
-        currentUser?.name || 'GVCN',
-        isRevisionResubmit
-          ? `Gửi lại báo cáo sĩ số Lớp ${newReport.className} ${sessionLabel} sau chỉnh sửa (Có mặt: ${newReport.presentCount}/${newReport.totalStudents})`
-          : `Gửi báo cáo sĩ số Lớp ${newReport.className} ${sessionLabel} ngày ${reportDate} (Có mặt: ${newReport.presentCount}/${newReport.totalStudents}, Vắng: ${newReport.absentCount}${isLate ? `, Muộn: ${lateMins}p` : ''})`,
-        'attendance',
-        isRevisionResubmit ? 'RESUBMIT_ATTENDANCE' : 'SUBMIT_ATTENDANCE',
-        currentUser?.role
-      );
+      // Audit Log (Mục LIX) - lỗi ghi nhật ký không làm hỏng việc gửi báo cáo
+      try {
+        storageService.addAuditLog(
+          currentUser?.name || 'GVCN',
+          isRevisionResubmit
+            ? `Gửi lại báo cáo sĩ số Lớp ${newReport.className} ${sessionLabel} sau chỉnh sửa (Có mặt: ${newReport.presentCount}/${newReport.totalStudents})`
+            : `Gửi báo cáo sĩ số Lớp ${newReport.className} ${sessionLabel} ngày ${reportDate} (Có mặt: ${newReport.presentCount}/${newReport.totalStudents}, Vắng: ${newReport.absentCount}${isLate ? `, Muộn: ${lateMins}p` : ''})`,
+          'attendance',
+          isRevisionResubmit ? 'RESUBMIT_ATTENDANCE' : 'SUBMIT_ATTENDANCE',
+          currentUser?.role
+        );
+      } catch (logErr) {
+        console.warn('[AttendanceReportPage] Không thể ghi nhật ký kiểm tra cục bộ:', logErr);
+      }
 
       // Clear draft on success
-      draftService.clearDraft(currentClass.id, reportDate, selectedSession);
+      try {
+        draftService.clearDraft(currentClass.id, reportDate, selectedSession);
+      } catch {
+        // ignore
+      }
       setExistingReport(newReport);
       setHasUnsavedChanges(false);
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
       setCurrentStep('submission_success');
     } catch (err: any) {
-      setValidationError('Có lỗi xảy ra khi lưu báo cáo. Vui lòng thử lại.');
+      console.error('[AttendanceReportPage] Lỗi khi gửi báo cáo sĩ số:', err);
+      setValidationError(
+        err?.message
+          ? `Có lỗi xảy ra khi lưu báo cáo (${err.message}). Vui lòng thử lại.`
+          : 'Có lỗi xảy ra khi lưu báo cáo. Vui lòng thử lại.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -1557,7 +1618,15 @@ export const AttendanceReportPage: React.FC<AttendanceReportPageProps> = ({
                         </span>
                         <span> · </span>
                         <span className="text-rose-800 font-bold">
-                          {stu.status === 'ABSENT_EXCUSED' ? 'Vắng có phép' : stu.status === 'ABSENT_UNEXCUSED' ? 'Vắng không phép' : 'Đi muộn'}
+                          {stu.status === 'ABSENT_EXCUSED'
+                            ? 'Vắng có phép'
+                            : stu.status === 'ABSENT_UNEXCUSED'
+                            ? 'Vắng không phép'
+                            : stu.status === 'LATE'
+                            ? 'Đi muộn'
+                            : stu.status === 'EARLY_LEAVE'
+                            ? 'Về sớm'
+                            : 'Khác'}
                         </span>
                         {stu.reason && <span> · Lí do: {stu.reason}</span>}
                       </div>

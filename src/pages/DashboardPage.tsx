@@ -1910,8 +1910,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 <span className="text-amber-800 font-bold">Có phép</span>
                               ) : stu.status === 'ABSENT_UNEXCUSED' ? (
                                 <span className="text-rose-800 font-bold">Không phép</span>
-                              ) : (
+                              ) : stu.status === 'LATE' ? (
                                 <span className="text-purple-800 font-bold">Đi muộn</span>
+                              ) : stu.status === 'EARLY_LEAVE' ? (
+                                <span className="text-indigo-800 font-bold">Về sớm</span>
+                              ) : (
+                                <span className="text-slate-700 font-bold">Khác</span>
                               )}
                             </td>
                             <td className="py-2 px-2.5 text-slate-800 font-medium">

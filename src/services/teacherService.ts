@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Teacher, EmploymentStatus, AccountStatus, UserRole } from '../types';
-import { storageService, STORAGE_KEYS } from './storageService';
+import { storageService, STORAGE_KEYS, safeLocalStorageSet } from './storageService';
 import { OFFICIAL_CLASS_NAMES } from './studentValidationService';
 import { OFFICIAL_TEACHERS } from '../config/constants';
 
@@ -52,7 +52,7 @@ export class TeacherService {
   }
 
   public saveTeachers(teachers: Teacher[]) {
-    localStorage.setItem(TEACHERS_STORAGE_KEY, JSON.stringify(teachers));
+    safeLocalStorageSet(TEACHERS_STORAGE_KEY, JSON.stringify(teachers));
   }
 
   public getTeacherById(id: string): Teacher | undefined {

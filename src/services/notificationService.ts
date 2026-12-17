@@ -43,6 +43,26 @@ class NotificationService {
     this.notifyListeners();
   }
 
+  private safePersist(list: AppNotification[]): void {
+    const trimmed = list.slice(0, 200);
+    try {
+      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+      try {
+        localStorage.removeItem('thcs_banbo_backup_before_session_migration');
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('thcs_banbo_attendance_draft_')) {
+            localStorage.removeItem(k);
+          }
+        }
+        localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(trimmed.slice(0, 80)));
+      } catch {
+        // Không để lỗi bộ nhớ thông báo làm hỏng luồng nộp báo cáo
+      }
+    }
+  }
+
   public getAllNotifications(): AppNotification[] {
     try {
       const raw = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
@@ -107,9 +127,9 @@ class NotificationService {
 
     all.unshift(newNotification);
 
-    // Giữ tối đa 500 thông báo gần nhất để tránh quá tải dung lượng
-    const trimmed = all.slice(0, 500);
-    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(trimmed));
+    // Giữ tối đa 200 thông báo gần nhất và ghi an toàn tránh lỗi đầy bộ nhớ
+    const trimmed = all.slice(0, 200);
+    this.safePersist(trimmed);
     this.emitChangeEvent();
 
     // Thử kích hoạt Web Push / System Notification nếu được người dùng cho phép (Mục XLI, LIV)
@@ -129,7 +149,7 @@ class NotificationService {
     target.isRead = true;
     target.readAt = getVietnamFullTimestamp();
 
-    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(all));
+    this.safePersist(all);
     this.emitChangeEvent();
     return true;
   }
@@ -156,7 +176,7 @@ class NotificationService {
     });
 
     if (changed) {
-      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(all));
+      this.safePersist(all);
       this.emitChangeEvent();
     }
     return true;
@@ -169,7 +189,7 @@ class NotificationService {
     const all = this.getAllNotifications();
     const filtered = all.filter((n) => n.id !== notificationId);
     if (filtered.length !== all.length) {
-      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(filtered));
+      this.safePersist(filtered);
       this.emitChangeEvent();
       return true;
     }

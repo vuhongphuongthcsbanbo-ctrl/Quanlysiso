@@ -184,7 +184,15 @@ export const TeacherHistoryPage: React.FC<TeacherHistoryPageProps> = ({
                     <div key={s.studentId} className="bg-rose-50 p-2 rounded-lg border border-rose-200 text-[11px]">
                       <div className="font-bold text-slate-900">{s.studentName} ({s.boardingType === 'BOARDING' ? 'Bán trú' : 'Ngoại trú'})</div>
                       <div className="text-rose-800">
-                        {s.status === 'ABSENT_EXCUSED' ? 'Vắng có phép' : s.status === 'ABSENT_UNEXCUSED' ? 'Vắng không phép' : 'Đi muộn'}
+                        {s.status === 'ABSENT_EXCUSED'
+                          ? 'Vắng có phép'
+                          : s.status === 'ABSENT_UNEXCUSED'
+                          ? 'Vắng không phép'
+                          : s.status === 'LATE'
+                          ? 'Đi muộn'
+                          : s.status === 'EARLY_LEAVE'
+                          ? 'Về sớm'
+                          : 'Khác'}
                         {s.reason ? ` - ${s.reason}` : ''}
                       </div>
                     </div>

@@ -114,6 +114,150 @@ export function isBlacklistedStudent(item: any): boolean {
   return false;
 }
 
+export function isCompactablePresentRecord(rec: any): boolean {
+  if (!rec) return true;
+  const st = String(rec.status || 'PRESENT').toUpperCase();
+  return (
+    st === 'PRESENT' &&
+    !rec.reason &&
+    !rec.reasonDetail &&
+    !rec.note &&
+    !rec.absenceType
+  );
+}
+
+export function compactRecordsForStorage(records?: AttendanceRecord[]): AttendanceRecord[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  return records.filter(rec => rec && !isCompactablePresentRecord(rec));
+}
+
+export function compactReportForStorage(report: AttendanceReport): AttendanceReport {
+  return {
+    ...report,
+    records: compactRecordsForStorage(report.records),
+  };
+}
+
+export function cleanupLegacyAndTempStorage(aggressive: boolean = false): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    // 1. Xóa bản backup migration cũ (dư thừa toàn bộ báo cáo)
+    localStorage.removeItem('thcs_banbo_backup_before_session_migration');
+
+    // 2. Xóa các bản sao lưu trùng lặp legacy nếu key v2 chính đã có
+    if (localStorage.getItem(STORAGE_KEYS.STUDENTS)) {
+      localStorage.removeItem('thcs_banbo_students');
+    }
+    if (localStorage.getItem(STORAGE_KEYS.TEACHERS)) {
+      localStorage.removeItem('thcs_banbo_teachers');
+    }
+    if (localStorage.getItem(STORAGE_KEYS.CLASSES)) {
+      localStorage.removeItem('thcs_banbo_classes');
+    }
+
+    // 3. Dọn dẹp bản nháp cũ
+    const todayStr = getVietnamDateString();
+    const draftKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('thcs_banbo_attendance_draft_')) {
+        draftKeys.push(k);
+      }
+    }
+    for (const dk of draftKeys) {
+      if (aggressive || !dk.includes(`_${todayStr}_`)) {
+        localStorage.removeItem(dk);
+      }
+    }
+
+    if (aggressive) {
+      // 4. Nén toàn bộ báo cáo đang lưu trong localStorage
+      try {
+        const rawReps = localStorage.getItem(STORAGE_KEYS.REPORTS);
+        if (rawReps) {
+          const reps: AttendanceReport[] = JSON.parse(rawReps);
+          if (Array.isArray(reps)) {
+            const compacted = reps.map(compactReportForStorage);
+            localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(compacted));
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      // 5. Thu gọn audit logs & notifications
+      try {
+        const rawLogs = localStorage.getItem(STORAGE_KEYS.LOGS);
+        if (rawLogs) {
+          const logs = JSON.parse(rawLogs);
+          if (Array.isArray(logs) && logs.length > 100) {
+            localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(logs.slice(0, 100)));
+          }
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        const rawNotifs = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+        if (rawNotifs) {
+          const notifs = JSON.parse(rawNotifs);
+          if (Array.isArray(notifs) && notifs.length > 100) {
+            localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(notifs.slice(0, 100)));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+export function safeLocalStorageSet(key: string, value: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    cleanupLegacyAndTempStorage(true);
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      if (key === STORAGE_KEYS.REPORTS) {
+        try {
+          const parsed: AttendanceReport[] = JSON.parse(value);
+          if (Array.isArray(parsed) && parsed.length > 15) {
+            const sorted = [...parsed]
+              .map(compactReportForStorage)
+              .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+            for (const limit of [120, 60, 30, 15]) {
+              if (sorted.length <= limit && limit !== 15) continue;
+              try {
+                localStorage.setItem(key, JSON.stringify(sorted.slice(0, limit)));
+                return true;
+              } catch {
+                // continue shrinking
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      console.warn(`[Storage] Không thể ghi key ${key} vào localStorage do hết dung lượng:`, err);
+      return false;
+    }
+  }
+}
+
+let sharedReportsCache: AttendanceReport[] | null = null;
+
+export function setSharedReportsCache(reports: AttendanceReport[] | null) {
+  sharedReportsCache = reports ? reports.map(compactReportForStorage) : null;
+}
+
 class StorageService {
   private initialized = false;
   private onAttendanceChangedHook?: (date: string, session: SessionType, actorName?: string) => void;
@@ -141,22 +285,25 @@ class StorageService {
     if (this.initialized) return;
     this.initialized = true;
 
+    // Dọn dẹp các khóa backup/nháp/trùng lặp cũ ngay đầu khởi tạo để tránh đầy Quota trên trình duyệt giáo viên
+    cleanupLegacyAndTempStorage(false);
+
     if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
+      safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
     }
 
     // Tự động xóa sạch toàn bộ dữ liệu giáo viên chủ nhiệm demo
     const purgedDemoGvcn = localStorage.getItem('thcs_banbo_purged_all_demo_gvcn_v2026_complete_sync');
     if (!purgedDemoGvcn) {
       this.clearAllDemoHeadTeachersData();
-      localStorage.setItem('thcs_banbo_purged_all_demo_gvcn_v2026_complete_sync', 'true');
+      safeLocalStorageSet('thcs_banbo_purged_all_demo_gvcn_v2026_complete_sync', 'true');
     }
 
     // Tự động xóa sạch toàn bộ dữ liệu học sinh demo
     const purgedDemoStudents = localStorage.getItem('thcs_banbo_purged_all_demo_students_v2026_final');
     if (!purgedDemoStudents) {
       this.clearAllDemoStudents();
-      localStorage.setItem('thcs_banbo_purged_all_demo_students_v2026_final', 'true');
+      safeLocalStorageSet('thcs_banbo_purged_all_demo_students_v2026_final', 'true');
     }
 
     // Luôn đảm bảo bộ 3 tài khoản Quản trị & Ban Giám hiệu chính thức có mặt và ở trạng thái kích hoạt (ACTIVE):
@@ -296,7 +443,7 @@ class StorageService {
         }
       }
 
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(usersList));
+      safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(usersList));
 
       // Cập nhật danh sách giáo viên: duy trì cán bộ BGH/Admin và toàn bộ 20 giáo viên chính thức
       const rawTeachers = localStorage.getItem(STORAGE_KEYS.TEACHERS);
@@ -327,16 +474,16 @@ class StorageService {
           existingT.authUid = existingT.authUid || `auth_${ot.id}`;
         }
       }
-      localStorage.setItem(STORAGE_KEYS.TEACHERS, JSON.stringify(tList));
-      localStorage.setItem('thcs_banbo_teachers', JSON.stringify(tList));
+      safeLocalStorageSet(STORAGE_KEYS.TEACHERS, JSON.stringify(tList));
+      localStorage.removeItem('thcs_banbo_teachers');
     } catch {
       // ignore
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.CLASSES)) {
-      localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(INITIAL_CLASSES));
-      localStorage.setItem('thcs_banbo_classes', JSON.stringify(INITIAL_CLASSES));
+      safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(INITIAL_CLASSES));
     }
+    localStorage.removeItem('thcs_banbo_classes');
 
     // Tự động đồng bộ giáo viên chủ nhiệm đã được phân công và kích hoạt vào 20 lớp
     this.syncClassesWithAssignedTeachers();
@@ -344,7 +491,7 @@ class StorageService {
     // Kiểm tra danh sách học sinh: Nếu người dùng đã chủ động xóa tất cả học sinh thì giữ nguyên danh sách rỗng
     const studentsClearedByUser = localStorage.getItem('thcs_banbo_all_students_deleted_by_user') === 'true';
     let currentStudents: Student[] = [];
-    const rawV2 = localStorage.getItem(STORAGE_KEYS.STUDENTS);
+    const rawV2 = localStorage.getItem(STORAGE_KEYS.STUDENTS) || localStorage.getItem('thcs_banbo_students');
     if (rawV2 !== null) {
       try {
         currentStudents = JSON.parse(rawV2);
@@ -368,17 +515,20 @@ class StorageService {
     const syncedOfficialStudentsV5 = localStorage.getItem('thcs_banbo_sync_official_students_v5') === 'true';
     if (!syncedOfficialStudentsV5 || (currentStudents.length === 0 && !studentsClearedByUser)) {
       currentStudents = (currentStudents.length > 0 ? currentStudents : INITIAL_STUDENTS).filter(s => !isBlacklistedStudent(s));
-      localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(currentStudents));
-      localStorage.setItem('thcs_banbo_students', JSON.stringify(currentStudents));
-      localStorage.setItem('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
-      localStorage.setItem('thcs_banbo_sync_official_students_v5', 'true');
+      safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(currentStudents));
+      localStorage.removeItem('thcs_banbo_students');
+      safeLocalStorageSet('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
+      safeLocalStorageSet('thcs_banbo_sync_official_students_v5', 'true');
     } else {
-      localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(currentStudents));
-      localStorage.setItem('thcs_banbo_students', JSON.stringify(currentStudents));
-      localStorage.setItem('thcs_banbo_sync_official_students_v5', 'true');
+      safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(currentStudents));
+      localStorage.removeItem('thcs_banbo_students');
+      safeLocalStorageSet('thcs_banbo_sync_official_students_v5', 'true');
     }
 
-    // Làm sạch và đồng bộ tuyệt đối sĩ số trong toàn bộ báo cáo điểm danh theo danh sách học sinh thật (Ví dụ 7A1 chuẩn 36 HS, 9A2 chuẩn 42 HS)
+    // Dọn dẹp backup migration & bản nháp cũ ngay khi khởi tạo để giải phóng bộ nhớ trình duyệt
+    cleanupLegacyAndTempStorage(false);
+
+    // Làm sạch, nén nhẹ (chỉ lưu học sinh vắng/đi muộn/về sớm) và đồng bộ sĩ số trong toàn bộ báo cáo điểm danh
     try {
       const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
       if (rawReports) {
@@ -401,46 +551,34 @@ class StorageService {
         }
 
         for (const rep of reps) {
+          const prevRecords = rep.records || [];
           const clsStudents = studentsByClass.get(rep.classId?.toLowerCase()) ||
                               studentsByClass.get(rep.className?.toUpperCase()) ||
                               [];
+
+          let filteredRecords = prevRecords.filter(r => !isBlacklistedStudent(r));
           if (clsStudents.length > 0) {
             const validIds = new Set(clsStudents.map(s => s.id));
             const validCodes = new Set(clsStudents.map(s => s.studentCode || s.code));
-
-            let records = (rep.records || []).filter(r =>
-              !isBlacklistedStudent(r) &&
-              (validIds.has(r.studentId) || validCodes.has(r.studentCode || ''))
+            filteredRecords = filteredRecords.filter(
+              r => validIds.has(r.studentId) || validCodes.has(r.studentCode || '')
             );
+          }
 
-            if (records.length !== rep.records?.length || rep.totalStudents !== clsStudents.length) {
-              const recStudentIds = new Set(records.map(r => r.studentId));
-              const missingStudents = clsStudents.filter(s => !recStudentIds.has(s.id));
-              for (const ms of missingStudents) {
-                records.push({
-                  id: `rec_${rep.classId}_${ms.id}`,
-                  reportId: rep.id,
-                  studentId: ms.id,
-                  studentName: ms.fullName,
-                  studentCode: ms.code || ms.studentCode || '',
-                  classId: ms.classId,
-                  className: ms.className,
-                  grade: ms.grade,
-                  date: rep.date,
-                  session: rep.session,
-                  boardingType: ms.boardingType,
-                  studentType: ms.boardingType === 'BOARDING' ? 'boarding' : 'day',
-                  status: 'PRESENT',
-                  hasBoardingMeal: ms.boardingType === 'BOARDING',
-                  hasBoardingNap: ms.boardingType === 'BOARDING',
-                  createdAt: rep.createdAt || `${rep.date}T07:15:00`,
-                  updatedAt: rep.updatedAt || `${rep.date}T07:20:00`,
-                });
-              }
+          const compactedRecords = compactRecordsForStorage(filteredRecords);
+          const recordsChanged = compactedRecords.length !== prevRecords.length;
+          const totalChanged = clsStudents.length > 0 && rep.totalStudents !== clsStudents.length;
 
-              const absentRecords = records.filter(r => r.status === 'ABSENT_EXCUSED' || r.status === 'ABSENT_UNEXCUSED');
-              const excusedAbsentCount = records.filter(r => r.status === 'ABSENT_EXCUSED').length;
-              const unexcusedAbsentCount = records.filter(r => r.status === 'ABSENT_UNEXCUSED').length;
+          if (recordsChanged || totalChanged) {
+            rep.records = compactedRecords;
+            if (clsStudents.length > 0) {
+              const absentRecords = compactedRecords.filter(
+                r => r.status === 'ABSENT_EXCUSED' || r.status === 'ABSENT_UNEXCUSED'
+              );
+              const excusedAbsentCount = compactedRecords.filter(r => r.status === 'ABSENT_EXCUSED').length;
+              const unexcusedAbsentCount = compactedRecords.filter(r => r.status === 'ABSENT_UNEXCUSED').length;
+              const lateCount = compactedRecords.filter(r => r.status === 'LATE').length;
+              const earlyLeaveCount = compactedRecords.filter(r => r.status === 'EARLY_LEAVE').length;
               const absentCount = absentRecords.length;
               const bTotal = clsStudents.filter(s => s.boardingType === 'BOARDING').length;
               const bAbsent = absentRecords.filter(r => r.boardingType === 'BOARDING').length;
@@ -448,11 +586,12 @@ class StorageService {
               const nbAbsent = absentCount - bAbsent;
 
               rep.totalStudents = clsStudents.length;
-              rep.records = records;
               rep.excusedAbsentCount = excusedAbsentCount;
               rep.unexcusedAbsentCount = unexcusedAbsentCount;
               rep.absentCount = absentCount;
               rep.presentCount = Math.max(0, clsStudents.length - absentCount);
+              rep.lateCount = lateCount;
+              rep.earlyLeaveCount = earlyLeaveCount;
               rep.boardingTotal = bTotal;
               rep.boardingAbsent = bAbsent;
               rep.boardingPresent = Math.max(0, bTotal - bAbsent);
@@ -463,12 +602,13 @@ class StorageService {
               rep.dayTotal = nbTotal;
               rep.dayAbsent = nbAbsent;
               rep.dayPresent = Math.max(0, nbTotal - nbAbsent);
-              repsChanged = true;
             }
+            repsChanged = true;
           }
         }
+        sharedReportsCache = reps;
         if (repsChanged) {
-          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reps));
+          safeLocalStorageSet(STORAGE_KEYS.REPORTS, JSON.stringify(reps));
         }
       }
     } catch {
@@ -490,13 +630,12 @@ class StorageService {
           femaleCount: clsStudents.filter(s => s.gender === 'female').length,
         };
       });
-      localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-      localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+      safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
     }
 
     const storedSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
     if (!storedSettings) {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
+      safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
     } else {
       try {
         const parsed = JSON.parse(storedSettings);
@@ -527,18 +666,18 @@ class StorageService {
         if (!Array.isArray(parsed.afternoonSchoolDaysWeekly)) {
           parsed.afternoonSchoolDaysWeekly = [...(DEFAULT_SETTINGS.afternoonSchoolDaysWeekly || [1, 2])];
         }
-        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
+        safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
       } catch {
-        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
+        safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
       }
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.SESSION_RATES)) {
-      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify([]));
+      safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify([]));
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.REPORTS)) {
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify([]));
+      safeLocalStorageSet(STORAGE_KEYS.REPORTS, JSON.stringify([]));
     } else {
       // MIGRATION BẢO VỆ DỮ LIỆU CŨ: Bổ sung session='MORNING' cho reports & records cũ (Mục XLIX, L, LI)
       const migrationDone = localStorage.getItem('thcs_banbo_session_migration_completed') === 'true';
@@ -546,33 +685,33 @@ class StorageService {
         try {
           const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
           if (rawReports) {
-            // 1. BACKUP TRƯỚC TIÊN VÀO LOCALSTORAGE (Mục XLIX)
-            localStorage.setItem('thcs_banbo_backup_before_session_migration', rawReports);
             const reportsList: AttendanceReport[] = JSON.parse(rawReports);
             if (Array.isArray(reportsList) && reportsList.length > 0) {
               const migrated = reportsList.map(r => {
                 const sessionNorm = normalizeSession(r.session || 'MORNING');
-                return {
+                return compactReportForStorage({
                   ...r,
                   session: sessionNorm,
                   records: (r.records || []).map(rec => ({
                     ...rec,
                     session: sessionNorm,
                   })),
-                };
+                });
               });
-              localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(migrated));
+              safeLocalStorageSet(STORAGE_KEYS.REPORTS, JSON.stringify(migrated));
+              sharedReportsCache = migrated;
             }
           }
-          localStorage.setItem('thcs_banbo_session_migration_completed', 'true');
+          safeLocalStorageSet('thcs_banbo_session_migration_completed', 'true');
         } catch {
           // Bỏ qua lỗi parse
         }
       }
+      localStorage.removeItem('thcs_banbo_backup_before_session_migration');
     }
 
     if (!localStorage.getItem(STORAGE_KEYS.LOGS)) {
-      localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(INITIAL_AUDIT_LOGS));
+      safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(INITIAL_AUDIT_LOGS));
     }
 
     try {
@@ -592,7 +731,7 @@ class StorageService {
           performedBy: 'Phạm Ngọc Thúy',
           performedAt: '2026-10-15T06:10:00.000Z',
         });
-        localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(logs));
+        safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(logs.slice(0, 200)));
       }
     } catch {
       // bỏ qua
@@ -662,7 +801,7 @@ class StorageService {
       });
     }
 
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(keptUsers));
+    safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(keptUsers));
 
     // Đưa danh sách 20 GVCN về trạng thái NOT_CREATED (chờ kích hoạt chính thức)
     const rawTeachers = localStorage.getItem(STORAGE_KEYS.TEACHERS);
@@ -680,7 +819,7 @@ class StorageService {
             updatedAt: new Date().toISOString(),
           };
         });
-        localStorage.setItem(STORAGE_KEYS.TEACHERS, JSON.stringify(updatedTeachers));
+        safeLocalStorageSet(STORAGE_KEYS.TEACHERS, JSON.stringify(updatedTeachers));
       } catch {
         // ignore
       }
@@ -713,12 +852,12 @@ class StorageService {
         performedBy: 'Vũ Hồng Phương',
         performedAt: new Date().toISOString(),
       });
-      localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(logs.slice(0, 500)));
+      safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(logs.slice(0, 200)));
     } catch {
       // ignore
     }
 
-    localStorage.setItem('thcs_banbo_trial_teacher_accounts_purged_v3', 'true');
+    safeLocalStorageSet('thcs_banbo_trial_teacher_accounts_purged_v3', 'true');
   }
 
   /**
@@ -766,7 +905,7 @@ class StorageService {
         }
         return true;
       });
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(users));
     } catch {
       // ignore
     }
@@ -784,7 +923,7 @@ class StorageService {
           if (demoTeacherNames.includes(t.fullName || '')) return false;
           return true;
         });
-        localStorage.setItem(STORAGE_KEYS.TEACHERS, JSON.stringify(teachers));
+        safeLocalStorageSet(STORAGE_KEYS.TEACHERS, JSON.stringify(teachers));
       }
     } catch {
       // ignore
@@ -809,15 +948,15 @@ class StorageService {
         }
         return c;
       });
-      localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-      localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+      safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
+      localStorage.removeItem('thcs_banbo_classes');
     } catch {
       // ignore
     }
 
     // 4. Xóa lịch sử phân công GVCN demo
     try {
-      localStorage.setItem(STORAGE_KEYS.TEACHER_ASSIGNMENTS, JSON.stringify([]));
+      safeLocalStorageSet(STORAGE_KEYS.TEACHER_ASSIGNMENTS, JSON.stringify([]));
     } catch {
       // ignore
     }
@@ -845,7 +984,7 @@ class StorageService {
           return r;
         });
         if (changed) {
-          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+          this.saveReportsToLocalStorage(reports);
         }
       }
     } catch {
@@ -886,17 +1025,18 @@ class StorageService {
   public resetToDemoData() {
     const todayStr = getTodayDateString();
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(INITIAL_CLASSES));
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(INITIAL_STUDENTS));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(INITIAL_STUDENTS));
-    localStorage.setItem('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
+    localStorage.removeItem('thcs_banbo_students');
+    localStorage.removeItem('thcs_banbo_classes');
+    safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(INITIAL_CLASSES));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(INITIAL_STUDENTS));
+    safeLocalStorageSet('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
+    safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(DEFAULT_SETTINGS));
     this.syncClassesStudentCounts(INITIAL_STUDENTS);
     const initialReports = generateInitialReports(todayStr, INITIAL_STUDENTS, this.getClasses());
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(initialReports));
+    this.saveReportsToLocalStorage(initialReports);
     localStorage.removeItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS);
-    localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(INITIAL_AUDIT_LOGS));
+    safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(INITIAL_AUDIT_LOGS));
     this.addAuditLog('HỆ THỐNG', 'Khôi phục dữ liệu 20 lớp và 778 học sinh chuẩn Trường THCS Bản Bo', 'settings');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_students_changed'));
@@ -909,9 +1049,9 @@ class StorageService {
   public clearDemoReports(date?: string) {
     if (date) {
       const reports = this.getReports().filter(r => r.date !== date);
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+      this.saveReportsToLocalStorage(reports);
     } else {
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify([]));
+      this.saveReportsToLocalStorage([]);
     }
     localStorage.removeItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS);
     this.addAuditLog('HỆ THỐNG', 'Xóa dữ liệu báo cáo sĩ số thử nghiệm để sẵn sàng đưa hệ thống vào sử dụng chính thức', 'report', 'XÓA DỮ LIỆU DEMO');
@@ -973,7 +1113,7 @@ class StorageService {
     } else {
       users.push(user);
     }
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(users));
 
     // Cập nhật người dùng hiện tại nếu trùng id
     const current = this.getCurrentUser();
@@ -993,8 +1133,7 @@ class StorageService {
           targetClass.teacherId = user.id;
           targetClass.teacherName = user.fullName || user.name;
           targetClass.teacherPhone = user.phone || targetClass.teacherPhone;
-          localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-          localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+          safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
         }
       } catch {
         // ignore
@@ -1011,7 +1150,7 @@ class StorageService {
     const target = users.find(u => u.id === userId);
     if (target) {
       target.isActive = isActive;
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(users));
       this.syncClassesWithAssignedTeachers();
     }
   }
@@ -1032,7 +1171,7 @@ class StorageService {
 
   public setCurrentUser(user: User | null) {
     if (user) {
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+      safeLocalStorageSet(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
     } else {
       localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
     }
@@ -1118,8 +1257,8 @@ class StorageService {
       });
 
       if (changed) {
-        localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-        localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+        safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
+        localStorage.removeItem('thcs_banbo_classes');
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
         window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
       }
@@ -1255,15 +1394,13 @@ class StorageService {
     } else {
       classes.push(cls);
     }
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
     window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
   }
 
   public saveAllClasses(classes: SchoolClass[]) {
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
     window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
   }
@@ -1277,8 +1414,7 @@ class StorageService {
       return false; // Cannot delete class with active students
     }
     const classes = this.getClasses().filter(c => c.id !== classId && c.name !== classId);
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
     return true;
   }
 
@@ -1298,7 +1434,8 @@ class StorageService {
             const legacyList = JSON.parse(legacyRaw);
             if (Array.isArray(legacyList) && legacyList.length > 0) {
               list = legacyList;
-              localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(list));
+              safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(list));
+              localStorage.removeItem('thcs_banbo_students');
             }
           } catch {
             // bỏ qua
@@ -1317,8 +1454,7 @@ class StorageService {
       });
 
       if (filtered.length !== list.length) {
-        localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(filtered));
-        localStorage.setItem('thcs_banbo_students', JSON.stringify(filtered));
+        safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(filtered));
       }
 
       // Ensure boardingType compatibility
@@ -1332,8 +1468,8 @@ class StorageService {
   }
 
   public saveAllStudents(students: Student[]) {
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    localStorage.removeItem('thcs_banbo_students');
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
     supabaseService.saveStudentsBatchToSupabase(students).catch(() => {});
   }
@@ -1345,11 +1481,12 @@ class StorageService {
   public deleteAllStudents(performedByName: string = 'Quản trị viên'): { success: boolean; count: number } {
     const prev = this.getStudents();
     const count = prev.length;
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify([]));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify([]));
-    localStorage.setItem('thcs_banbo_all_students_deleted_by_user', 'true');
-    localStorage.setItem('thcs_banbo_demo_cleared', 'true');
-    localStorage.setItem('thcs_banbo_dataset_status', 'NO_DATA');
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify([]));
+    localStorage.removeItem('thcs_banbo_students');
+    localStorage.removeItem('thcs_banbo_classes');
+    safeLocalStorageSet('thcs_banbo_all_students_deleted_by_user', 'true');
+    safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
+    safeLocalStorageSet('thcs_banbo_dataset_status', 'NO_DATA');
 
     // Đặt lại số lượng học sinh của 20 lớp chính thức về 0
     const classes = this.getClasses();
@@ -1362,9 +1499,8 @@ class StorageService {
       nonBoardingCount: 0,
       dayCount: 0,
     }));
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify([]));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    this.saveReportsToLocalStorage([]);
     localStorage.removeItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS);
 
     this.addAuditLog(
@@ -1394,9 +1530,10 @@ class StorageService {
    */
   public restoreDefaultStudents(performedByName: string = 'Quản trị viên'): { success: boolean; count: number } {
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
+    localStorage.removeItem('thcs_banbo_students');
+    localStorage.removeItem('thcs_banbo_classes');
     const validStudents = INITIAL_STUDENTS.filter(s => !isBlacklistedStudent(s));
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(validStudents));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(validStudents));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(validStudents));
     const classes = this.getClasses();
     const updatedClasses = classes.map(c => {
       const clsStudents = validStudents.filter(s => s.className === c.name && s.status === 'active');
@@ -1413,8 +1550,7 @@ class StorageService {
         femaleCount,
       };
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
 
     this.addAuditLog(
       performedByName,
@@ -1457,11 +1593,11 @@ class StorageService {
       realStudents = INITIAL_STUDENTS;
     }
 
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(realStudents));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(realStudents));
-    localStorage.setItem('thcs_banbo_demo_cleared', 'true');
-    localStorage.setItem('thcs_banbo_all_students_deleted_by_user', 'false');
-    localStorage.setItem('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(realStudents));
+    localStorage.removeItem('thcs_banbo_students');
+    safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
+    safeLocalStorageSet('thcs_banbo_all_students_deleted_by_user', 'false');
+    safeLocalStorageSet('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
 
     // Đồng bộ lại số lượng học sinh trong 20 lớp chính thức
     const classes = this.getClasses();
@@ -1481,7 +1617,8 @@ class StorageService {
         dayCount: clsStudents.filter(s => s.boardingType !== 'BOARDING').length,
       };
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    localStorage.removeItem('thcs_banbo_classes');
 
     this.addAuditLog(
       currentUserName,
@@ -1525,8 +1662,8 @@ class StorageService {
         dayCount: clsStudents.filter(s => s.boardingType !== 'BOARDING').length,
       };
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    localStorage.removeItem('thcs_banbo_classes');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_classes_changed'));
     }
@@ -1546,8 +1683,8 @@ class StorageService {
       students.push(normalized);
     }
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    localStorage.removeItem('thcs_banbo_students');
     this.syncClassesStudentCounts(students);
     supabaseService.saveStudentToSupabase(normalized).catch(() => {});
     if (typeof window !== 'undefined') {
@@ -1567,8 +1704,8 @@ class StorageService {
     target.boardingType = newType;
     target.studentType = newType === 'BOARDING' ? 'boarding' : 'day';
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    localStorage.removeItem('thcs_banbo_students');
     this.syncClassesStudentCounts(students);
     supabaseService.saveStudentToSupabase(target).catch(() => {});
 
@@ -1599,8 +1736,8 @@ class StorageService {
     });
     const merged = Array.from(map.values());
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(merged));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(merged));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(merged));
+    localStorage.removeItem('thcs_banbo_students');
     this.syncClassesStudentCounts(merged);
     supabaseService.saveStudentsBatchToSupabase(newStudents).catch(() => {});
     if (typeof window !== 'undefined') {
@@ -1615,37 +1752,60 @@ class StorageService {
       const deletedSet: string[] = rawDeleted ? JSON.parse(rawDeleted) : [];
       if (!deletedSet.includes(studentId)) {
         deletedSet.push(studentId);
-        localStorage.setItem('thcs_banbo_deleted_student_ids', JSON.stringify(deletedSet));
+        safeLocalStorageSet('thcs_banbo_deleted_student_ids', JSON.stringify(deletedSet));
       }
     } catch {
       // ignore
     }
 
     const students = this.getStudents().filter(s => s.id !== studentId && !isBlacklistedStudent(s));
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    localStorage.removeItem('thcs_banbo_students');
     this.syncClassesStudentCounts(students);
 
-    // Xóa học sinh này khỏi toàn bộ báo cáo điểm danh hiện có
+    // Xóa học sinh này khỏi toàn bộ báo cáo điểm danh hiện có (bảo toàn định dạng nén)
     try {
-      const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
-      if (rawReports) {
-        const reps: AttendanceReport[] = JSON.parse(rawReports);
+      const reps = this.getReports();
+      if (reps.length > 0) {
         let changed = false;
+        const activeByClass = new Map<string, Student[]>();
+        for (const s of students) {
+          if (s.status !== 'active' && s.status) continue;
+          const k1 = normalizeClassKey(s.classId || s.className);
+          if (k1) {
+            if (!activeByClass.has(k1)) activeByClass.set(k1, []);
+            activeByClass.get(k1)!.push(s);
+          }
+        }
+
         for (const rep of reps) {
           const prevLen = rep.records?.length || 0;
-          rep.records = (rep.records || []).filter(r => r.studentId !== studentId && !isBlacklistedStudent(r));
-          if (rep.records.length !== prevLen) {
-            rep.totalStudents = rep.records.length;
-            rep.presentCount = rep.records.filter(r => r.status === 'PRESENT').length;
-            rep.absentCount = rep.records.filter(r => r.status !== 'PRESENT').length;
-            rep.boardingPresent = rep.records.filter(r => r.boardingType === 'BOARDING' && r.status === 'PRESENT').length;
-            rep.boardingTotal = rep.records.filter(r => r.boardingType === 'BOARDING').length;
+          rep.records = compactRecordsForStorage(
+            (rep.records || []).filter(r => r.studentId !== studentId && !isBlacklistedStudent(r))
+          );
+          const clsStudents = activeByClass.get(normalizeClassKey(rep.classId || rep.className)) || [];
+          const hadDeletedRecord = rep.records.length !== prevLen;
+          const sizeChanged = clsStudents.length > 0 && rep.totalStudents !== clsStudents.length;
+          if (hadDeletedRecord || sizeChanged) {
+            const total = clsStudents.length > 0 ? clsStudents.length : Math.max(0, (rep.totalStudents || 0) - (hadDeletedRecord ? 1 : 0));
+            const bTotal = clsStudents.length > 0 ? clsStudents.filter(s => s.boardingType === 'BOARDING').length : (rep.boardingTotal || 0);
+            const absentRecs = rep.records.filter(r => r.status === 'ABSENT_EXCUSED' || r.status === 'ABSENT_UNEXCUSED');
+            const absentCount = absentRecs.length;
+            const bAbsent = absentRecs.filter(r => r.boardingType === 'BOARDING').length;
+            rep.totalStudents = total;
+            rep.absentCount = absentCount;
+            rep.presentCount = Math.max(0, total - absentCount);
+            rep.excusedAbsentCount = rep.records.filter(r => r.status === 'ABSENT_EXCUSED').length;
+            rep.unexcusedAbsentCount = rep.records.filter(r => r.status === 'ABSENT_UNEXCUSED').length;
+            rep.boardingTotal = bTotal;
+            rep.boardingAbsent = bAbsent;
+            rep.boardingPresent = Math.max(0, bTotal - bAbsent);
+            rep.boardingMealsExpected = Math.max(0, bTotal - bAbsent);
             changed = true;
           }
         }
         if (changed) {
-          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reps));
+          this.saveReportsToLocalStorage(reps);
         }
       }
     } catch {
@@ -1660,12 +1820,36 @@ class StorageService {
     }
   }
 
+  private saveReportsToLocalStorage(reports: AttendanceReport[]): boolean {
+    const compacted = reports.map(compactReportForStorage);
+    sharedReportsCache = compacted;
+    return safeLocalStorageSet(STORAGE_KEYS.REPORTS, JSON.stringify(compacted));
+  }
+
   // ATTENDANCE REPORTS
   public getReports(): AttendanceReport[] {
     this.init();
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.REPORTS);
-      const reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
+      const parsed: AttendanceReport[] = raw ? JSON.parse(raw) : [];
+      let reports: AttendanceReport[] = Array.isArray(parsed) ? parsed : [];
+      if (reports.length === 0 && sharedReportsCache && sharedReportsCache.length > 0) {
+        reports = sharedReportsCache;
+      } else if (sharedReportsCache && sharedReportsCache.length > 0) {
+        // Hợp nhất cache trong RAM nếu lần ghi localStorage gần nhất bị giới hạn dung lượng
+        const merged = new Map<string, AttendanceReport>();
+        const keyOf = (r: AttendanceReport) =>
+          `${r.date}_${normalizeClassKey(r.classId || r.className)}_${normalizeSession(r.session)}`;
+        for (const r of reports) merged.set(keyOf(r), r);
+        for (const cr of sharedReportsCache) {
+          const k = keyOf(cr);
+          const ex = merged.get(k);
+          if (!ex || parseReportTimestamp(cr.updatedAt) >= parseReportTimestamp(ex.updatedAt)) {
+            merged.set(k, cr);
+          }
+        }
+        reports = Array.from(merged.values());
+      }
       if (reports.length === 0) return [];
 
       const students = this.getStudents().filter(s => s.status === 'active' || !s.status);
@@ -1690,9 +1874,18 @@ class StorageService {
                             studentsByClass.get(r.className?.toUpperCase()) ||
                             [];
         if (clsStudents.length > 0 && r.totalStudents !== clsStudents.length) {
-          const absentCount = (r.records || []).filter(rec => rec.status === 'ABSENT_EXCUSED' || rec.status === 'ABSENT_UNEXCUSED').length;
+          const recs = r.records || [];
+          const isExcused = (rec: AttendanceRecord) => String(rec.status || '').toUpperCase() === 'ABSENT_EXCUSED';
+          const isUnexcused = (rec: AttendanceRecord) => {
+            const st = String(rec.status || '').toUpperCase();
+            return st === 'ABSENT_UNEXCUSED' || st === 'FULL_DAY_ABSENCE';
+          };
+          const isAbsent = (rec: AttendanceRecord) => isExcused(rec) || isUnexcused(rec);
+          const excusedAbsentCount = recs.filter(isExcused).length;
+          const unexcusedAbsentCount = recs.filter(isUnexcused).length;
+          const absentCount = excusedAbsentCount + unexcusedAbsentCount;
           const bTotal = clsStudents.filter(s => s.boardingType === 'BOARDING').length;
-          const bAbsent = (r.records || []).filter(rec => rec.boardingType === 'BOARDING' && (rec.status === 'ABSENT_EXCUSED' || rec.status === 'ABSENT_UNEXCUSED')).length;
+          const bAbsent = recs.filter(rec => (rec.boardingType === 'BOARDING' || rec.studentType === 'boarding') && isAbsent(rec)).length;
           const nbTotal = clsStudents.length - bTotal;
           const nbAbsent = absentCount - bAbsent;
 
@@ -1701,6 +1894,10 @@ class StorageService {
             totalStudents: clsStudents.length,
             presentCount: Math.max(0, clsStudents.length - absentCount),
             absentCount,
+            excusedAbsentCount,
+            unexcusedAbsentCount,
+            lateCount: recs.filter(rec => String(rec.status || '').toUpperCase() === 'LATE').length,
+            earlyLeaveCount: recs.filter(rec => String(rec.status || '').toUpperCase() === 'EARLY_LEAVE').length,
             boardingTotal: bTotal,
             boardingPresent: Math.max(0, bTotal - bAbsent),
             boardingAbsent: bAbsent,
@@ -1716,7 +1913,7 @@ class StorageService {
         return r;
       });
     } catch {
-      return [];
+      return sharedReportsCache || [];
     }
   }
 
@@ -1748,7 +1945,7 @@ class StorageService {
     return reports;
   }
 
-  private persistReportLocal(report: AttendanceReport): AttendanceReport {
+  private persistReportLocal(report: AttendanceReport): { report: AttendanceReport; localSaved: boolean } {
     const reports = this.getReports();
     const targetSession = normalizeSession(report.session);
     const targetClassKey = normalizeClassKey(report.classId || report.className);
@@ -1758,7 +1955,7 @@ class StorageService {
         ? report.updatedAt
         : isoNow;
 
-    const normalizedReport: AttendanceReport = {
+    const normalizedReport: AttendanceReport = compactReportForStorage({
       ...report,
       session: targetSession,
       updatedAt: normalizedUpdatedAt,
@@ -1766,7 +1963,7 @@ class StorageService {
         ...rec,
         session: targetSession,
       })),
-    };
+    });
 
     const idx = reports.findIndex(
       r =>
@@ -1780,20 +1977,24 @@ class StorageService {
     } else {
       reports.push(normalizedReport);
     }
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-    this.triggerAttendanceAutoSave(
-      normalizedReport.date,
-      targetSession,
-      normalizedReport.approvedBy || normalizedReport.submittedBy || normalizedReport.teacherName
-    );
+    const localSaved = this.saveReportsToLocalStorage(reports);
+    try {
+      this.triggerAttendanceAutoSave(
+        normalizedReport.date,
+        targetSession,
+        normalizedReport.approvedBy || normalizedReport.submittedBy || normalizedReport.teacherName
+      );
+    } catch {
+      // Không để lỗi tổng hợp phụ làm gián đoạn việc gửi báo cáo lớp
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
     }
-    return normalizedReport;
+    return { report: normalizedReport, localSaved };
   }
 
   public saveReport(report: AttendanceReport) {
-    const normalizedReport = this.persistReportLocal(report);
+    const { report: normalizedReport } = this.persistReportLocal(report);
     // Đồng bộ tức thời lên Supabase và Server backend ở chế độ nền
     supabaseService.saveReportToSupabase(normalizedReport).catch(() => {});
     this.postToServer('/api/reports/attendance-sync', { report: normalizedReport });
@@ -1801,16 +2002,38 @@ class StorageService {
 
   public async saveReportAsync(
     report: AttendanceReport
-  ): Promise<{ success: boolean; remoteSynced: boolean; serverSynced: boolean; error?: string }> {
-    const normalizedReport = this.persistReportLocal(report);
+  ): Promise<{ success: boolean; remoteSynced: boolean; serverSynced: boolean; localSaved?: boolean; error?: string }> {
+    let normalizedReport: AttendanceReport;
+    let localSaved = false;
+    try {
+      const persisted = this.persistReportLocal(report);
+      normalizedReport = persisted.report;
+      localSaved = persisted.localSaved;
+    } catch (localErr: any) {
+      console.warn('[Storage] Lỗi lưu cục bộ, vẫn tiếp tục gửi lên máy chủ:', localErr);
+      const targetSession = normalizeSession(report.session);
+      normalizedReport = compactReportForStorage({
+        ...report,
+        session: targetSession,
+        updatedAt: report.updatedAt || new Date().toISOString(),
+        records: (report.records || []).map(rec => ({
+          ...rec,
+          session: targetSession,
+        })),
+      });
+    }
+
     const [supaRes, serverSynced] = await Promise.all([
       supabaseService.saveReportToSupabase(normalizedReport),
       this.postToServer('/api/reports/attendance-sync', { report: normalizedReport }),
     ]);
+
+    const anySaved = localSaved || supaRes.success || serverSynced;
     return {
-      success: true,
+      success: anySaved,
       remoteSynced: supaRes.success,
       serverSynced,
+      localSaved,
       error: supaRes.error,
     };
   }
@@ -1831,7 +2054,7 @@ class StorageService {
     report.approvedBy = approvedBy;
     report.updatedAt = isoNow;
 
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    this.saveReportsToLocalStorage(reports);
 
     const teacherUser = this.getUsers().find(
       u =>
@@ -1941,7 +2164,7 @@ class StorageService {
     });
 
     if (approvedReports.length > 0) {
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+      this.saveReportsToLocalStorage(reports);
 
       this.addAuditLog(
         approvedBy,
@@ -2020,7 +2243,7 @@ class StorageService {
     report.revisionHistory = currentHistory;
     report.updatedAt = isoNow;
 
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    this.saveReportsToLocalStorage(reports);
 
     const teacherUser = this.getUsers().find(
       u =>
@@ -2103,7 +2326,7 @@ class StorageService {
     report.lockedBy = undefined;
     report.updatedAt = isoNow;
 
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    this.saveReportsToLocalStorage(reports);
     this.addAuditLog(
       unlockedBy,
       `Mở khóa báo cáo Lớp ${report.className} với lí do: "${reason}"`,
@@ -2157,7 +2380,7 @@ class StorageService {
       }
     });
 
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    this.saveReportsToLocalStorage(reports);
     lockedReports.forEach(r => supabaseService.saveReportToSupabase(r).catch(() => {}));
     if (lockedReports.length > 0) {
       this.postToServer('/api/reports/attendance-sync', { reports: lockedReports });
@@ -2216,7 +2439,7 @@ class StorageService {
       } else {
         list.push(normalizedReport);
       }
-      localStorage.setItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(list));
+      safeLocalStorageSet(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(list));
 
       // Đồng bộ bền vững lên server JSON & Supabase
       this.postToServer('/api/reports/daily-official', normalizedReport);
@@ -2256,7 +2479,7 @@ class StorageService {
       const list = this.getAllDailyOfficialReports();
       const filtered = list.filter(r => r.id !== id);
       if (filtered.length === list.length) return false;
-      localStorage.setItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(filtered));
+      safeLocalStorageSet(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(filtered));
       this.deleteFromServer(`/api/reports/daily-official/${encodeURIComponent(id)}`);
       supabaseService.deleteDailyOfficialReportFromSupabase(id);
       if (typeof window !== 'undefined') {
@@ -2306,7 +2529,7 @@ class StorageService {
       } else {
         list.unshift(normalized);
       }
-      localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(list));
+      safeLocalStorageSet(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(list));
 
       // Đồng bộ bền vững lên Server backend & Supabase
       this.postToServer('/api/reports/period', normalized);
@@ -2325,7 +2548,7 @@ class StorageService {
       const list = this.getPeriodReports();
       const filtered = list.filter(r => r.id !== id);
       if (filtered.length === list.length) return false;
-      localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(filtered));
+      safeLocalStorageSet(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(filtered));
       this.deleteFromServer(`/api/reports/period/${encodeURIComponent(id)}`);
       supabaseService.deletePeriodReportFromSupabase(id);
       if (typeof window !== 'undefined') {
@@ -2382,7 +2605,7 @@ class StorageService {
       } else {
         list.unshift(normalized);
       }
-      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(list));
+      safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify(list));
 
       if (!options?.skipServerSync) {
         this.postToServer('/api/reports/session-rates', { record: normalized });
@@ -2417,7 +2640,7 @@ class StorageService {
         map.set(`${normalized.date}_${norm}`, normalized);
         normalizedBatch.push(normalized);
       }
-      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(Array.from(map.values())));
+      safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify(Array.from(map.values())));
       this.postToServer('/api/reports/session-rates', { records: normalizedBatch });
       if (!options?.silent && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
@@ -2432,7 +2655,7 @@ class StorageService {
       const list = this.getSessionAttendanceRates();
       const filtered = list.filter(r => r.id !== id);
       if (filtered.length === list.length) return false;
-      localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(filtered));
+      safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify(filtered));
       this.deleteFromServer(`/api/reports/session-rates/${encodeURIComponent(id)}`);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
@@ -2478,7 +2701,7 @@ class StorageService {
       }
       const mergedDaily = Array.from(dailyMap.values());
       if (mergedDaily.length > 0) {
-        localStorage.setItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(mergedDaily));
+        safeLocalStorageSet(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(mergedDaily));
         // Đẩy ngược các báo cáo chỉ có ở local lên server
         const serverDailyKeys = new Set(serverDaily.map(d => `${d.date}_${normalizeSession(d.session)}`));
         for (const item of mergedDaily) {
@@ -2511,7 +2734,7 @@ class StorageService {
       }
       const mergedPeriod = Array.from(periodMap.values());
       if (mergedPeriod.length > 0) {
-        localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(mergedPeriod));
+        safeLocalStorageSet(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(mergedPeriod));
         for (const item of mergedPeriod) {
           const srv = serverPeriod.find(p => (p.periodKey || p.id) === (item.periodKey || item.id));
           if (!srv || (item.reportVersion || 1) > (srv.reportVersion || 1)) {
@@ -2520,7 +2743,7 @@ class StorageService {
         }
       }
 
-      // 3. Hợp nhất Attendance Reports
+      // 3. Hợp nhất Attendance Reports (Nén gọn trước khi lưu localStorage)
       const serverAtt: AttendanceReport[] = Array.isArray(data.attendanceReports) ? data.attendanceReports : [];
       const localAtt = this.getReports();
       if (serverAtt.length > 0 || localAtt.length > 0) {
@@ -2533,18 +2756,18 @@ class StorageService {
           serverByKey.set(getKey(r), r);
         }
         for (const r of localAtt) {
-          attMap.set(getKey(r), r);
+          attMap.set(getKey(r), compactReportForStorage(r));
         }
         for (const r of serverAtt) {
           const k = getKey(r);
           const existing = attMap.get(k);
           if (!existing || parseReportTimestamp(r.updatedAt) > parseReportTimestamp(existing.updatedAt)) {
-            attMap.set(k, r);
+            attMap.set(k, compactReportForStorage(r));
             changed = true;
           }
         }
         const mergedAtt = Array.from(attMap.values());
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(mergedAtt));
+        this.saveReportsToLocalStorage(mergedAtt);
 
         // Đẩy ngược các báo cáo mới hơn từ máy khách lên server để 2 chiều khớp nhau
         const toPushAtt = mergedAtt.filter(r => {
@@ -2573,7 +2796,7 @@ class StorageService {
       }
       const mergedRates = Array.from(ratesMap.values());
       if (mergedRates.length > 0) {
-        localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(mergedRates));
+        safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify(mergedRates));
         const toPush = mergedRates.filter(item => {
           const srv = serverRates.find(r => r.date === item.date && normalizeSession(r.session) === normalizeSession(item.session));
           return !srv || (item.updatedAt || '') > (srv.updatedAt || '');
@@ -2614,7 +2837,7 @@ class StorageService {
   }
 
   public saveSettings(settings: SchoolSettings) {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     window.dispatchEvent(new CustomEvent('thcs_banbo_settings_changed', { detail: settings }));
   }
 
@@ -2656,15 +2879,15 @@ class StorageService {
     };
 
     logs.unshift(newLog);
-    const trimmed = logs.slice(0, 500);
-    localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(trimmed));
+    const trimmed = logs.slice(0, 200);
+    safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(trimmed));
   }
 
   public saveAuditLog(log: AuditLog) {
     const logs = this.getAuditLogs();
     logs.unshift(log);
-    const trimmed = logs.slice(0, 500);
-    localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(trimmed));
+    const trimmed = logs.slice(0, 200);
+    safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(trimmed));
   }
 
   // BACKUP & RESTORE
@@ -2693,23 +2916,28 @@ class StorageService {
         return { success: false, message: 'Tệp sao lưu không đúng định dạng của Hệ thống THCS Bản Bo' };
       }
 
-      if (parsed.users) localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(parsed.users));
-      if (parsed.classes) localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(parsed.classes));
-      if (parsed.students) localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(parsed.students));
-      if (parsed.reports) localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(parsed.reports));
+      if (parsed.users) safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(parsed.users));
+      if (parsed.classes) safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(parsed.classes));
+      if (parsed.students) safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(parsed.students));
+      if (parsed.reports) {
+        const compacted = Array.isArray(parsed.reports)
+          ? parsed.reports.map((r: AttendanceReport) => compactReportForStorage(r))
+          : [];
+        this.saveReportsToLocalStorage(compacted);
+      }
       if (parsed.dailyOfficialReports) {
-        localStorage.setItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(parsed.dailyOfficialReports));
+        safeLocalStorageSet(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(parsed.dailyOfficialReports));
       }
       if (parsed.periodReports) {
-        localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(parsed.periodReports));
+        safeLocalStorageSet(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(parsed.periodReports));
       }
       if (parsed.sessionRateLogs) {
-        localStorage.setItem(STORAGE_KEYS.SESSION_RATES, JSON.stringify(parsed.sessionRateLogs));
+        safeLocalStorageSet(STORAGE_KEYS.SESSION_RATES, JSON.stringify(parsed.sessionRateLogs));
       }
-      if (parsed.settings) localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed.settings));
-      if (parsed.auditLogs) localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(parsed.auditLogs));
+      if (parsed.settings) safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(parsed.settings));
+      if (parsed.auditLogs) safeLocalStorageSet(STORAGE_KEYS.LOGS, JSON.stringify(parsed.auditLogs));
 
-      localStorage.setItem(STORAGE_KEYS.LAST_BACKUP, new Date().toISOString());
+      safeLocalStorageSet(STORAGE_KEYS.LAST_BACKUP, new Date().toISOString());
       this.addAuditLog('QUẢN TRỊ VIÊN', 'Khôi phục hệ thống từ tệp sao lưu JSON', 'settings', 'KHÔI PHỤC');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));

@@ -1,5 +1,5 @@
 import { TeacherAssignment, TemporaryAssignment } from '../types';
-import { storageService } from './storageService';
+import { storageService, safeLocalStorageSet } from './storageService';
 import { teacherService } from './teacherService';
 
 const ASSIGNMENTS_STORAGE_KEY = 'thcs_banbo_v2_teacher_assignments';
@@ -24,7 +24,7 @@ export class TeacherAssignmentService {
   }
 
   public saveAssignments(assignments: TeacherAssignment[]) {
-    localStorage.setItem(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(assignments));
+    safeLocalStorageSet(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(assignments));
   }
 
   public getAssignmentHistoryForClass(classIdOrName: string): TeacherAssignment[] {

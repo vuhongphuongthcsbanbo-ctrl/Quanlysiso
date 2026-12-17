@@ -9,7 +9,7 @@ import {
   normalizeSession,
   getSessionDisplayName,
 } from '../types';
-import { storageService } from './storageService';
+import { storageService, compactReportForStorage, safeLocalStorageSet } from './storageService';
 import { attendanceService } from './attendanceService';
 import { calculateAttendanceRate, calculatePercentage, filterApprovedReports } from './reportCalculationService';
 import { formatVietnameseDate, getTodayDateString } from '../utils/formatters';
@@ -775,7 +775,10 @@ class DailyReportService {
         unlockedIds.push(r.id);
       }
     });
-    localStorage.setItem('thcs_banbo_v2_reports', JSON.stringify(allReports));
+    safeLocalStorageSet(
+      'thcs_banbo_v2_reports',
+      JSON.stringify(allReports.map(compactReportForStorage))
+    );
     allReports
       .filter(r => unlockedIds.includes(r.id))
       .forEach(r => storageService.saveReport(r));

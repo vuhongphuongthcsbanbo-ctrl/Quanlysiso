@@ -1,5 +1,12 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { STORAGE_KEYS, isBlacklistedStudent } from './storageService';
+import {
+  STORAGE_KEYS,
+  isBlacklistedStudent,
+  compactRecordsForStorage,
+  compactReportForStorage,
+  safeLocalStorageSet,
+  setSharedReportsCache,
+} from './storageService';
 import {
   Student,
   SchoolClass,
@@ -431,32 +438,35 @@ class SupabaseService {
       const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
       const reports: AttendanceReport[] = rawReports ? JSON.parse(rawReports) : [];
       if (reports.length > 0) {
-        const rows = reports.map(r => ({
-          id: r.id,
-          date: r.date,
-          session: r.session || 'MORNING',
-          class_id: r.classId,
-          class_name: r.className,
-          grade: r.grade || 6,
-          teacher_id: r.teacherId || '',
-          teacher_name: r.teacherName || '',
-          total_students: r.totalStudents || 0,
-          present_count: r.presentCount || 0,
-          absent_count: r.absentCount || 0,
-          absent_with_permission: r.excusedAbsentCount || 0,
-          absent_without_permission: r.unexcusedAbsentCount || 0,
-          present_boarding_count: r.boardingPresent || 0,
-          absent_boarding_count: r.boardingAbsent || 0,
-          status: r.status || 'APPROVED',
-          submitted_at: r.submittedAt || null,
-          submitted_by: r.submittedBy || '',
-          approved_at: r.approvedAt || null,
-          approved_by: r.approvedBy || '',
-          notes: r.notes || '',
-          records: r.records || [],
-          raw_data: r,
-          updated_at: new Date().toISOString(),
-        }));
+        const rows = reports.map(r => {
+          const compacted = compactReportForStorage(r);
+          return {
+            id: compacted.id,
+            date: compacted.date,
+            session: compacted.session || 'MORNING',
+            class_id: compacted.classId,
+            class_name: compacted.className,
+            grade: compacted.grade || 6,
+            teacher_id: compacted.teacherId || '',
+            teacher_name: compacted.teacherName || '',
+            total_students: compacted.totalStudents || 0,
+            present_count: compacted.presentCount || 0,
+            absent_count: compacted.absentCount || 0,
+            absent_with_permission: compacted.excusedAbsentCount || 0,
+            absent_without_permission: compacted.unexcusedAbsentCount || 0,
+            present_boarding_count: compacted.boardingPresent || 0,
+            absent_boarding_count: compacted.boardingAbsent || 0,
+            status: compacted.status || 'APPROVED',
+            submitted_at: compacted.submittedAt || null,
+            submitted_by: compacted.submittedBy || '',
+            approved_at: compacted.approvedAt || null,
+            approved_by: compacted.approvedBy || '',
+            notes: compacted.notes || '',
+            records: compacted.records || [],
+            raw_data: compacted,
+            updated_at: new Date().toISOString(),
+          };
+        });
         const { error: repError } = await supabase.from('attendance_reports').upsert(rows, { onConflict: 'id' });
         if (repError) throw new Error(`Lỗi đồng bộ báo cáo: ${repError.message}`);
       }
@@ -617,8 +627,8 @@ class SupabaseService {
           };
         });
         if (classes.length > 0) {
-          localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
-          localStorage.setItem('thcs_banbo_classes', JSON.stringify(classes));
+          safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
+          localStorage.removeItem('thcs_banbo_classes');
         }
       }
 
@@ -645,8 +655,8 @@ class SupabaseService {
           })
           .filter(t => !demoTeacherNames.includes(t.fullName));
         if (remoteTeachers.length > 0) {
-          localStorage.setItem(STORAGE_KEYS.TEACHERS, JSON.stringify(remoteTeachers));
-          localStorage.setItem('thcs_banbo_teachers', JSON.stringify(remoteTeachers));
+          safeLocalStorageSet(STORAGE_KEYS.TEACHERS, JSON.stringify(remoteTeachers));
+          localStorage.removeItem('thcs_banbo_teachers');
         }
       }
 
@@ -710,9 +720,9 @@ class SupabaseService {
         });
 
         if (students.length > 0) {
-          localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-          localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
-          localStorage.setItem('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
+          safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+          localStorage.removeItem('thcs_banbo_students');
+          safeLocalStorageSet('thcs_banbo_dataset_status', 'ACTIVE_DATASET');
           localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
 
           // Cập nhật lại số lượng học sinh trong 20 lớp chính thức
@@ -734,8 +744,8 @@ class SupabaseService {
                   femaleCount: clsStudents.filter(stu => stu.gender === 'female').length,
                 };
               });
-              localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-              localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+              safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+              localStorage.removeItem('thcs_banbo_classes');
             } catch {
               // ignore
             }
@@ -776,28 +786,27 @@ class SupabaseService {
 
         remoteReports = remoteReports.map(r => {
           if (r.records && Array.isArray(r.records)) {
-            const initialLen = r.records.length;
-            r.records = r.records.filter((rec: any) => !isBlacklistedStudent(rec));
-            if (r.records.length !== initialLen) {
-              r.totalStudents = r.records.length;
-              r.presentCount = r.records.filter((rec: any) => rec.status === 'PRESENT').length;
-              r.absentCount = r.records.filter((rec: any) => rec.status !== 'PRESENT').length;
-              r.boardingPresent = r.records.filter((rec: any) => rec.boardingType === 'BOARDING' && rec.status === 'PRESENT').length;
-              r.boardingTotal = r.records.filter((rec: any) => rec.boardingType === 'BOARDING').length;
+            const cleanRecords = r.records.filter((rec: any) => !isBlacklistedStudent(rec));
+            const removedBlacklisted = cleanRecords.length !== r.records.length;
+            r.records = compactRecordsForStorage(cleanRecords);
+            if (removedBlacklisted) {
+              const absentRecs = r.records.filter((rec: any) => rec.status === 'ABSENT_EXCUSED' || rec.status === 'ABSENT_UNEXCUSED');
+              r.absentCount = absentRecs.length;
+              r.presentCount = Math.max(0, (r.totalStudents || 0) - absentRecs.length);
             }
           }
           if (
             (r.teacherName && demoTeacherNames.includes(r.teacherName)) ||
             (r.submittedBy && demoTeacherNames.includes(r.submittedBy))
           ) {
-            return {
+            return compactReportForStorage({
               ...r,
               teacherId: '',
               teacherName: 'Chưa phân công',
               submittedBy: 'Chưa phân công',
-            };
+            });
           }
-          return r;
+          return compactReportForStorage(r);
         });
 
         if (remoteReports.length > 0) {
@@ -809,7 +818,7 @@ class SupabaseService {
             `${rep.date}_${normalizeClassKey(rep.classId || rep.className)}_${normalizeSession(rep.session)}`;
 
           for (const lr of localReports) {
-            mergedMap.set(getKey(lr), lr);
+            mergedMap.set(getKey(lr), compactReportForStorage(lr));
           }
           for (const rr of remoteReports) {
             const k = getKey(rr);
@@ -825,7 +834,9 @@ class SupabaseService {
             }
           }
 
-          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(Array.from(mergedMap.values())));
+          const mergedReportsList = Array.from(mergedMap.values());
+          setSharedReportsCache(mergedReportsList);
+          safeLocalStorageSet(STORAGE_KEYS.REPORTS, JSON.stringify(mergedReportsList));
         }
       }
 
@@ -847,7 +858,7 @@ class SupabaseService {
               map.set(key, item);
             }
           }
-          localStorage.setItem(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(Array.from(map.values())));
+          safeLocalStorageSet(STORAGE_KEYS.DAILY_OFFICIAL_REPORTS, JSON.stringify(Array.from(map.values())));
         }
       } catch {
         // Bỏ qua nếu bảng chưa tồn tại
@@ -870,7 +881,7 @@ class SupabaseService {
               map.set(key, item);
             }
           }
-          localStorage.setItem(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(Array.from(map.values())));
+          safeLocalStorageSet(STORAGE_KEYS.PERIOD_REPORTS, JSON.stringify(Array.from(map.values())));
         }
       } catch {
         // Bỏ qua nếu bảng chưa tồn tại
@@ -879,7 +890,7 @@ class SupabaseService {
       // 4. Lấy cài đặt
       const { data: setData } = await supabase.from('school_settings').select('raw_data').eq('id', 'current_settings').single();
       if (setData?.raw_data) {
-        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(setData.raw_data));
+        safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(setData.raw_data));
       }
 
       // 5. Lấy tài khoản người dùng
@@ -917,7 +928,7 @@ class SupabaseService {
           const map = new Map<string, User>();
           localUsers.forEach(u => map.set(u.id, u));
           remoteUsers.forEach(u => map.set(u.id, u));
-          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(Array.from(map.values())));
+          safeLocalStorageSet(STORAGE_KEYS.USERS, JSON.stringify(Array.from(map.values())));
         }
       }
 
@@ -969,8 +980,8 @@ class SupabaseService {
             }
             return cls;
           });
-          localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(clss));
-          localStorage.setItem('thcs_banbo_classes', JSON.stringify(clss));
+          safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(clss));
+          localStorage.removeItem('thcs_banbo_classes');
         }
       } catch {
         // ignore
@@ -1140,31 +1151,35 @@ class SupabaseService {
         report.updatedAt && /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(report.updatedAt)
           ? report.updatedAt
           : new Date().toISOString();
+      const compactedReport = compactReportForStorage({
+        ...report,
+        updatedAt: updatedIso,
+      });
       const { error } = await supabase.from('attendance_reports').upsert(
         {
-          id: report.id,
-          date: report.date,
-          session: normalizeSession(report.session) || 'MORNING',
-          class_id: report.classId,
-          class_name: report.className,
-          grade: report.grade || 6,
-          teacher_id: report.teacherId || '',
-          teacher_name: report.teacherName || '',
-          total_students: report.totalStudents || 0,
-          present_count: report.presentCount || 0,
-          absent_count: report.absentCount || 0,
-          absent_with_permission: report.excusedAbsentCount || 0,
-          absent_without_permission: report.unexcusedAbsentCount || 0,
-          present_boarding_count: report.boardingPresent || 0,
-          absent_boarding_count: report.boardingAbsent || 0,
-          status: report.status || 'PENDING_APPROVAL',
-          submitted_at: report.submittedAt || null,
-          submitted_by: report.submittedBy || '',
-          approved_at: report.approvedAt || null,
-          approved_by: report.approvedBy || '',
-          notes: report.notes || '',
-          records: report.records || [],
-          raw_data: { ...report, updatedAt: updatedIso },
+          id: compactedReport.id,
+          date: compactedReport.date,
+          session: normalizeSession(compactedReport.session) || 'MORNING',
+          class_id: compactedReport.classId,
+          class_name: compactedReport.className,
+          grade: compactedReport.grade || 6,
+          teacher_id: compactedReport.teacherId || '',
+          teacher_name: compactedReport.teacherName || '',
+          total_students: compactedReport.totalStudents || 0,
+          present_count: compactedReport.presentCount || 0,
+          absent_count: compactedReport.absentCount || 0,
+          absent_with_permission: compactedReport.excusedAbsentCount || 0,
+          absent_without_permission: compactedReport.unexcusedAbsentCount || 0,
+          present_boarding_count: compactedReport.boardingPresent || 0,
+          absent_boarding_count: compactedReport.boardingAbsent || 0,
+          status: compactedReport.status || 'PENDING_APPROVAL',
+          submitted_at: compactedReport.submittedAt || null,
+          submitted_by: compactedReport.submittedBy || '',
+          approved_at: compactedReport.approvedAt || null,
+          approved_by: compactedReport.approvedBy || '',
+          notes: compactedReport.notes || '',
+          records: compactedReport.records || [],
+          raw_data: compactedReport,
           updated_at: updatedIso,
         },
         { onConflict: 'id' }
@@ -1259,39 +1274,48 @@ class SupabaseService {
           'postgres_changes',
           { event: '*', schema: 'public', table: 'attendance_reports' },
           (payload) => {
-            if (payload.new && (payload.new as any).raw_data) {
-              const row = payload.new as any;
-              const rawRep: AttendanceReport = row.raw_data;
-              const rowTs = parseReportTimestamp(row.updated_at);
-              const rawTs = parseReportTimestamp(rawRep.updatedAt);
-              const updatedReport: AttendanceReport = {
-                ...rawRep,
-                status: (row.status || rawRep.status) as AttendanceReport['status'],
-                submittedAt: row.submitted_at || rawRep.submittedAt,
-                submittedBy: row.submitted_by || rawRep.submittedBy,
-                approvedAt: row.approved_at || rawRep.approvedAt,
-                approvedBy: row.approved_by || rawRep.approvedBy,
-                updatedAt: rowTs > rawTs ? row.updated_at : rawRep.updatedAt,
-              };
-              const raw = localStorage.getItem(STORAGE_KEYS.REPORTS);
-              const reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
-              const targetKey = `${updatedReport.date}_${normalizeClassKey(updatedReport.classId || updatedReport.className)}_${normalizeSession(updatedReport.session)}`;
-              const idx = reports.findIndex(
-                r =>
-                  r.id === updatedReport.id ||
-                  `${r.date}_${normalizeClassKey(r.classId || r.className)}_${normalizeSession(r.session)}` === targetKey
-              );
-              if (idx >= 0) {
-                const existingTs = parseReportTimestamp(reports[idx].updatedAt);
-                if (parseReportTimestamp(updatedReport.updatedAt) >= existingTs) {
-                  reports[idx] = updatedReport;
+            try {
+              if (payload.new && (payload.new as any).raw_data) {
+                const row = payload.new as any;
+                const rawRep: AttendanceReport = row.raw_data;
+                const rowTs = parseReportTimestamp(row.updated_at);
+                const rawTs = parseReportTimestamp(rawRep.updatedAt);
+                const updatedReport: AttendanceReport = compactReportForStorage({
+                  ...rawRep,
+                  status: (row.status || rawRep.status) as AttendanceReport['status'],
+                  submittedAt: row.submitted_at || rawRep.submittedAt,
+                  submittedBy: row.submitted_by || rawRep.submittedBy,
+                  approvedAt: row.approved_at || rawRep.approvedAt,
+                  approvedBy: row.approved_by || rawRep.approvedBy,
+                  updatedAt: rowTs > rawTs ? row.updated_at : rawRep.updatedAt,
+                });
+                const raw = localStorage.getItem(STORAGE_KEYS.REPORTS);
+                const reports: AttendanceReport[] = raw ? JSON.parse(raw) : [];
+                const targetKey = `${updatedReport.date}_${normalizeClassKey(updatedReport.classId || updatedReport.className)}_${normalizeSession(updatedReport.session)}`;
+                const idx = reports.findIndex(
+                  r =>
+                    r.id === updatedReport.id ||
+                    `${r.date}_${normalizeClassKey(r.classId || r.className)}_${normalizeSession(r.session)}` === targetKey
+                );
+                if (idx >= 0) {
+                  const existingTs = parseReportTimestamp(reports[idx].updatedAt);
+                  if (parseReportTimestamp(updatedReport.updatedAt) >= existingTs) {
+                    reports[idx] = updatedReport;
+                  }
+                } else {
+                  reports.push(updatedReport);
                 }
-              } else {
-                reports.push(updatedReport);
+                const compactedList = reports.map(compactReportForStorage);
+                setSharedReportsCache(compactedList);
+                safeLocalStorageSet(
+                  STORAGE_KEYS.REPORTS,
+                  JSON.stringify(compactedList)
+                );
+                window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+                if (onReportChange) onReportChange();
               }
-              localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-              window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
-              if (onReportChange) onReportChange();
+            } catch {
+              // ignore realtime sync storage errors
             }
           }
         )
@@ -1299,43 +1323,47 @@ class SupabaseService {
           'postgres_changes',
           { event: '*', schema: 'public', table: 'students' },
           (payload) => {
-            const raw = localStorage.getItem(STORAGE_KEYS.STUDENTS);
-            let students: Student[] = raw ? JSON.parse(raw) : [];
-            if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-              const rec = payload.new as any;
-              const studentObj: Student = rec.raw_data || {
-                id: rec.id,
-                code: rec.code,
-                fullName: rec.full_name,
-                normalizedName: rec.normalized_name || rec.full_name,
-                dateOfBirth: rec.date_of_birth,
-                gender: rec.gender,
-                classId: rec.class_id,
-                className: rec.class_name,
-                grade: rec.grade,
-                boardingType: rec.boarding_type,
-                parentName: rec.parent_name,
-                parentPhone: rec.parent_phone,
-                address: rec.address,
-                ethnicGroup: rec.ethnic_group,
-                status: rec.status,
-              };
-              const idx = students.findIndex(s => s.id === studentObj.id);
-              if (idx >= 0) {
-                students[idx] = studentObj;
-              } else {
-                students.push(studentObj);
+            try {
+              const raw = localStorage.getItem(STORAGE_KEYS.STUDENTS);
+              let students: Student[] = raw ? JSON.parse(raw) : [];
+              if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+                const rec = payload.new as any;
+                const studentObj: Student = rec.raw_data || {
+                  id: rec.id,
+                  code: rec.code,
+                  fullName: rec.full_name,
+                  normalizedName: rec.normalized_name || rec.full_name,
+                  dateOfBirth: rec.date_of_birth,
+                  gender: rec.gender,
+                  classId: rec.class_id,
+                  className: rec.class_name,
+                  grade: rec.grade,
+                  boardingType: rec.boarding_type,
+                  parentName: rec.parent_name,
+                  parentPhone: rec.parent_phone,
+                  address: rec.address,
+                  ethnicGroup: rec.ethnic_group,
+                  status: rec.status,
+                };
+                const idx = students.findIndex(s => s.id === studentObj.id);
+                if (idx >= 0) {
+                  students[idx] = studentObj;
+                } else {
+                  students.push(studentObj);
+                }
+              } else if (payload.eventType === 'DELETE') {
+                const oldId = (payload.old as any)?.id;
+                if (oldId) {
+                  students = students.filter(s => s.id !== oldId);
+                }
               }
-            } else if (payload.eventType === 'DELETE') {
-              const oldId = (payload.old as any)?.id;
-              if (oldId) {
-                students = students.filter(s => s.id !== oldId);
-              }
+              safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+              localStorage.removeItem('thcs_banbo_students');
+              window.dispatchEvent(new CustomEvent('thcs_banbo_students_changed'));
+              window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
+            } catch {
+              // ignore realtime student storage errors
             }
-            localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
-            localStorage.setItem('thcs_banbo_students', JSON.stringify(students));
-            window.dispatchEvent(new CustomEvent('thcs_banbo_students_changed'));
-            window.dispatchEvent(new CustomEvent('thcs_banbo_reports_changed'));
           }
         )
         .subscribe();

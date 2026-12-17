@@ -487,25 +487,41 @@ class AttendanceService {
     let lateCount = 0;
     let earlyLeaveCount = 0;
 
+    const stuClassKey = normalizeClassKey(student.classId || student.className);
     for (const rep of allReports) {
-      const rec = rep.records.find(r => r.studentId === studentId);
-      if (rec) {
+      const rec = (rep.records || []).find(
+        r => r.studentId === studentId || (student.code && r.studentCode === student.code)
+      );
+      const repClassKey = normalizeClassKey(rep.classId || rep.className);
+      if (rec || (stuClassKey && repClassKey === stuClassKey)) {
         totalDaysTracked++;
-        const s = (rec.status as string).toUpperCase();
+        const s = (rec?.status ? String(rec.status) : 'PRESENT').toUpperCase();
         if (s === 'PRESENT') {
           presentDays++;
         } else if (s === 'ABSENT_EXCUSED') {
           absentExcused++;
-          historyRecords.push(rec);
+          if (rec) historyRecords.push(rec);
         } else if (s === 'ABSENT_UNEXCUSED') {
           absentUnexcused++;
-          historyRecords.push(rec);
+          if (rec) historyRecords.push(rec);
         } else if (s === 'LATE') {
           lateCount++;
-          historyRecords.push(rec);
+          if (rec) historyRecords.push(rec);
         } else if (s === 'EARLY_LEAVE') {
           earlyLeaveCount++;
-          historyRecords.push(rec);
+          if (rec) historyRecords.push(rec);
+        } else if (s === 'OTHER') {
+          if (rec?.absenceType === 'excused') {
+            absentExcused++;
+            historyRecords.push(rec);
+          } else if (rec?.absenceType === 'unexcused') {
+            absentUnexcused++;
+            historyRecords.push(rec);
+          } else {
+            presentDays++;
+          }
+        } else {
+          presentDays++;
         }
       }
     }

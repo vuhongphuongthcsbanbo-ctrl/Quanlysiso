@@ -12,7 +12,7 @@
 
 import * as XLSX from 'xlsx';
 import { Student, SchoolClass, BoardingType, ImportBatch, DatasetStatus, AuditLog } from '../types';
-import { storageService, STORAGE_KEYS } from './storageService';
+import { storageService, STORAGE_KEYS, safeLocalStorageSet } from './storageService';
 import { supabaseService } from './supabaseService';
 import { ParsedStudentItem, normalizeClassCode } from './studentValidationService';
 import { OFFICIAL_20_CLASSES } from '../config/constants';
@@ -74,7 +74,7 @@ export class ExcelImportService {
   }
 
   public setDatasetStatus(status: DatasetStatus) {
-    localStorage.setItem(DATASET_STATUS_KEY, status);
+    safeLocalStorageSet(DATASET_STATUS_KEY, status);
   }
 
   /**
@@ -92,7 +92,7 @@ export class ExcelImportService {
   public saveImportBatch(batch: ImportBatch) {
     const list = this.getImportBatches();
     list.unshift(batch);
-    localStorage.setItem(IMPORT_BATCHES_KEY, JSON.stringify(list));
+    safeLocalStorageSet(IMPORT_BATCHES_KEY, JSON.stringify(list.slice(0, 50)));
   }
 
   /**
@@ -289,10 +289,10 @@ export class ExcelImportService {
         finalStudents = Array.from(existingMap.values());
       }
 
-      // Lưu vào storage chuẩn và đồng bộ
-      localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(finalStudents));
-      localStorage.setItem('thcs_banbo_students', JSON.stringify(finalStudents));
-      localStorage.setItem('thcs_banbo_demo_cleared', 'true');
+      // Lưu vào storage chuẩn và xóa khóa trùng lặp cũ
+      safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(finalStudents));
+      localStorage.removeItem('thcs_banbo_students');
+      safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
       localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
 
       // Cập nhật sĩ số trong bảng lớp
@@ -311,8 +311,8 @@ export class ExcelImportService {
           dayCount: classStudents.filter(s => s.boardingType === 'NON_BOARDING').length,
         };
       });
-      localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-      localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+      safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+      localStorage.removeItem('thcs_banbo_classes');
 
       // Lưu batch
       this.saveImportBatch({
@@ -404,8 +404,8 @@ export class ExcelImportService {
       return s;
     });
 
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(updated));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(updated));
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(updated));
+    localStorage.removeItem('thcs_banbo_students');
 
     // Cập nhật thống kê class
     const classes = storageService.getClasses();
@@ -421,8 +421,8 @@ export class ExcelImportService {
       }
       return c;
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    localStorage.removeItem('thcs_banbo_classes');
 
     storageService.saveAuditLog({
       id: `log_${Date.now()}_boarding_assign`,
@@ -459,7 +459,7 @@ export class ExcelImportService {
    */
   public activateStudentDataset(currentUserId: string, currentUserName: string): boolean {
     this.setDatasetStatus('ACTIVE_DATASET');
-    localStorage.setItem('thcs_banbo_demo_cleared', 'true');
+    safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
 
     // Đồng bộ lại chuẩn sĩ số 20 lớp chính thức từ học sinh thật hiện tại
@@ -479,8 +479,8 @@ export class ExcelImportService {
         dayCount: clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length,
       };
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    localStorage.removeItem('thcs_banbo_classes');
 
     storageService.saveAuditLog({
       id: `log_${Date.now()}_activate_dataset`,
@@ -524,9 +524,9 @@ export class ExcelImportService {
     });
     const demoStudents = students.filter(s => !realStudents.includes(s));
 
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(realStudents));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(realStudents));
-    localStorage.setItem('thcs_banbo_demo_cleared', 'true');
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(realStudents));
+    localStorage.removeItem('thcs_banbo_students');
+    safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
     this.setDatasetStatus(realStudents.length > 0 ? 'ACTIVE_DATASET' : 'NO_DATA');
 
     storageService.saveAuditLog({
@@ -667,9 +667,9 @@ export class ExcelImportService {
       };
     });
 
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(sampleStudents));
-    localStorage.setItem('thcs_banbo_students', JSON.stringify(sampleStudents));
-    localStorage.setItem('thcs_banbo_demo_cleared', 'true');
+    safeLocalStorageSet(STORAGE_KEYS.STUDENTS, JSON.stringify(sampleStudents));
+    localStorage.removeItem('thcs_banbo_students');
+    safeLocalStorageSet('thcs_banbo_demo_cleared', 'true');
     localStorage.removeItem('thcs_banbo_all_students_deleted_by_user');
     this.setDatasetStatus('DRAFT_IMPORT');
 
@@ -689,8 +689,8 @@ export class ExcelImportService {
         dayCount: clsStudents.filter(s => s.boardingType === 'NON_BOARDING').length,
       };
     });
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
-    localStorage.setItem('thcs_banbo_classes', JSON.stringify(updatedClasses));
+    safeLocalStorageSet(STORAGE_KEYS.CLASSES, JSON.stringify(updatedClasses));
+    localStorage.removeItem('thcs_banbo_classes');
 
     storageService.saveAuditLog({
       id: `log_${Date.now()}_sample_load`,

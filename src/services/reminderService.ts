@@ -1,6 +1,6 @@
 import { ReminderLog, ReminderType, SessionType, SchoolClass, AttendanceReport } from '../types';
 import { notificationService } from './notificationService';
-import { storageService } from './storageService';
+import { storageService, safeLocalStorageSet } from './storageService';
 import { getVietnamFullTimestamp, getVietnamTimeString } from '../utils/vietnamTime';
 
 const REMINDER_LOGS_STORAGE_KEY = 'thcs_banbo_v2_reminder_logs';
@@ -35,8 +35,8 @@ class ReminderService {
       sentAt: getVietnamFullTimestamp(),
     };
     logs.unshift(newLog);
-    // Lưu tối đa 1000 bản ghi
-    localStorage.setItem(REMINDER_LOGS_STORAGE_KEY, JSON.stringify(logs.slice(0, 1000)));
+    // Lưu tối đa 200 bản ghi để không làm đầy bộ nhớ trình duyệt
+    safeLocalStorageSet(REMINDER_LOGS_STORAGE_KEY, JSON.stringify(logs.slice(0, 200)));
     return newLog;
   }
 

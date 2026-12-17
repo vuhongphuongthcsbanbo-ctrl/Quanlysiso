@@ -69,17 +69,20 @@ const MainLayout: React.FC = () => {
 
   useEffect(() => {
     let isMounted = true;
+    let syncInFlight = false;
     const runFullSync = async () => {
+      if (syncInFlight) return;
+      syncInFlight = true;
       try {
-        await Promise.all([
-          storageService.syncFromServer(),
-          supabaseService.pullFromSupabase(),
-        ]);
+        await storageService.syncFromServer();
+        await supabaseService.pullFromSupabase();
         if (isMounted) {
           periodReportService.reconcileAllAutoSavedReports(currentUser?.name || 'Hệ thống tự động');
         }
       } catch {
         // ignore background sync errors
+      } finally {
+        syncInFlight = false;
       }
     };
 
